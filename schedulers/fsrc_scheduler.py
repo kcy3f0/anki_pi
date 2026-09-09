@@ -41,10 +41,13 @@ class FsrcSchedulerImpl:
         else:
             adjusted_due = adjusted_due.astimezone(timezone.utc)
 
-        if exam_cutoff and adjusted_due >= exam_cutoff:
+        if exam_cutoff and now < exam_cutoff <= adjusted_due:
             capped_due = exam_cutoff - timedelta(days=1)
-            if capped_due >= now:
-                adjusted_due = capped_due
+            if capped_due <= now:
+                # Keep a future opportunity during the final day, even when
+                # less than an hour remains. Never return a time in the past.
+                capped_due = now + (exam_cutoff - now) / 2
+            adjusted_due = capped_due
 
         return ScheduledReview(
             next_review=adjusted_due,

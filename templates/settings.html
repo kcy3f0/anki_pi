@@ -75,7 +75,7 @@
             <div class="settings-danger-action">
                 <div class="action-desc">
                     <h3>重置所有學習進度</h3>
-                    <p>這會將所有單字卡片的穩定度、困難度與複習次數等重設為初始狀態，並將下次複習時間設為今天，您的單字與牌組資料將被保留。</p>
+                    <p>這會重設所有卡片的排程、複習次數與今日新卡額度，並將下次複習設為現在。單字、牌組與歷史複習紀錄會保留。</p>
                 </div>
                 <form action="{{ url_for('reset_progress') }}" method="POST" onsubmit="return confirm('⚠️ 確定要重置所有單字的學習進度嗎？此動作將無法復原！');">
                     {{ empty_form.csrf_token }}

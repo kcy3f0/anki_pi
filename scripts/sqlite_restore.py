@@ -1,0 +1,59 @@
+"""Restore through SQLite's transactional backup API, never by replacing files."""
+
+import argparse
+import sqlite3
+import tempfile
+from contextlib import closing
+from pathlib import Path
+
+if __package__:
+    from .sqlite_backup import backup_database
+else:
+    from sqlite_backup import backup_database as _backup_database
+
+    backup_database = _backup_database
+
+
+def restore_database(
+    source: Path, destination: Path, safety_backup: Path, timeout: float = 10.0
+) -> None:
+    source, destination, safety_backup = (
+        Path(path).resolve() for path in (source, destination, safety_backup)
+    )
+    paths = (source, destination, safety_backup)
+    if len(set(paths)) != 3 or any(
+        a.exists() and b.exists() and a.samefile(b)
+        for i, a in enumerate(paths)
+        for b in paths[i + 1 :]
+    ):
+        raise ValueError("Backup, database and safety backup must have distinct paths")
+    if safety_backup.exists():
+        raise FileExistsError("Safety backup already exists; choose a new path")
+    # Validate an independent snapshot before touching the destination. Reading
+    # via SQLite includes committed WAL content and rejects corrupt sources.
+    with tempfile.TemporaryDirectory(prefix="anki_restore_") as temporary:
+        validated = Path(temporary) / "validated.db"
+        backup_database(source, validated, timeout)
+        with closing(sqlite3.connect(validated)) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                )
+            }
+            if not {"cards", "decks", "folders", "settings"}.issubset(tables):
+                raise ValueError("Selected file is not an Anki Pi database")
+        if destination.exists():
+            backup_database(destination, safety_backup, timeout)
+        # SQLite owns the write transaction and WAL lifecycle. A busy writer
+        # causes a bounded failure; no manual WAL removal or file overwrite.
+        backup_database(validated, destination, timeout)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    parser.add_argument("safety_backup", type=Path)
+    args = parser.parse_args()
+    restore_database(args.source, args.destination, args.safety_backup)

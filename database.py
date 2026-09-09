@@ -215,7 +215,12 @@ def delete_card(card_id):
 
 
 def import_csv_data(csv_text, deck_ids, card_type="recognize"):
-    return _card_repo.import_csv(csv_text, deck_ids, card_type)
+    imported, merged = _card_repo.import_csv(csv_text, deck_ids, card_type)
+    if imported or merged:
+        from domain.events import CardsImportedEvent
+
+        _notifier.notify(CardsImportedEvent(imported=imported, merged=merged))
+    return imported, merged
 
 
 # --- Spaced Repetition (FSRS) Study ---
@@ -349,7 +354,7 @@ def submit_card_review(card_id, rating_val, request_id=None):
     _notifier.notify(
         CardReviewedEvent(
             card_id=card_id,
-            front=card_state.front if hasattr(card_state, "front") else "",
+            front=card_row.front if card_row else "",
             rating=rating_val,
             deck_names=deck_names,
             next_review=scheduled.next_review,
@@ -364,28 +369,33 @@ def submit_card_review(card_id, rating_val, request_id=None):
 
 def reset_all_learning_progress():
     now_str = _time_provider.format_iso(_time_provider.now_utc())
-    _adapter.execute(
-        """
-        UPDATE cards
-        SET state = 0, step = 0, stability = NULL, difficulty = NULL, last_review = NULL, next_review = ?, reps = 0, lapses = 0
-    """,
-        (now_str,),
-    )
+
+    def reset(conn):
+        conn.execute(
+            """UPDATE cards SET state=0, step=0, stability=NULL, difficulty=NULL,
+               last_review=NULL, next_review=?, reps=0, lapses=0""",
+            (now_str,),
+        )
+        conn.execute(
+            """INSERT OR REPLACE INTO settings(key, value)
+               SELECT 'learning_reset_revlog_id', CAST(COALESCE(MAX(id), 0) AS TEXT)
+               FROM revlog"""
+        )
+
+    _adapter.transaction(reset)
     from domain.events import ProgressResetEvent
 
     _notifier.notify(ProgressResetEvent())
 
 
 def delete_all_app_data():
-    _adapter.execute("DELETE FROM cards")
-    _adapter.execute("DELETE FROM card_decks")
-    _adapter.execute("DELETE FROM decks")
-    _adapter.execute("DELETE FROM folders")
-    _adapter.execute("DELETE FROM deck_folders")
-    _adapter.execute("DELETE FROM exams")
-    _adapter.execute("DELETE FROM exam_decks")
-    _adapter.execute("DELETE FROM exam_folders")
-    _adapter.execute("DELETE FROM sqlite_sequence")
+    def clear(conn):
+        # Related rows (including logs) are removed by foreign-key cascades.
+        for table in ("cards", "decks", "folders", "exams", "sqlite_sequence"):
+            conn.execute(f"DELETE FROM {table}")
+        conn.execute("DELETE FROM settings WHERE key = 'learning_reset_revlog_id'")
+
+    _adapter.transaction(clear)
     from domain.events import DataClearedEvent
 
     _notifier.notify(DataClearedEvent())
@@ -471,8 +481,12 @@ def delete_exam(exam_id):
 
 
 def import_exams_csv(csv_text):
-    # Delegate to exam scheduler (simplified)
-    return _exam_scheduler.import_exams_csv(csv_text)
+    count = _exam_scheduler.import_exams_csv(csv_text)
+    if count:
+        from domain.events import ExamsImportedEvent
+
+        _notifier.notify(ExamsImportedEvent(count=count))
+    return count
 
 
 def validate_fsrs_weights(weights):
@@ -529,7 +543,9 @@ def get_today_cards(only_exams=True):
         day_start = _time_provider.day_cutoff_utc() - timedelta(days=1)
         learned = _adapter.execute(
             "SELECT COUNT(DISTINCT card_id) AS cnt FROM revlog "
-            "WHERE review_state = 0 AND review_time >= ?",
+            "WHERE review_state = 0 AND review_time >= ? "
+            "AND id > CAST(COALESCE((SELECT value FROM settings "
+            "WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)",
             (_time_provider.format_iso(day_start),),
         )
         remaining = max(0, daily_new_limit - (learned[0]["cnt"] if learned else 0))

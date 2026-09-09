@@ -1,18 +1,22 @@
 # Windows Update Script for Anki Pi
 # Run this script with PowerShell.
 
-$PSScriptRoot = Split-Path -Parent $MyInvocation.MyCommand.Definition
-if ([string]::IsNullOrEmpty($PSScriptRoot)) {
-    $PSScriptRoot = Get-Location
-}
+$ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
+
+$venvPath = if (Test-Path "venv\Scripts\python.exe") { "venv" } else { ".venv" }
+$python = Join-Path $venvPath "Scripts\python.exe"
+if (-not (Test-Path -LiteralPath $python)) { throw "找不到可用的 Python 虛擬環境。" }
+$databasePath = & $python "scripts\database_path.py"
+if ($LASTEXITCODE -ne 0) { throw "無法解析資料庫路徑。" }
+
 
 Write-Host "==================================================" -ForegroundColor Cyan
 Write-Host "       Anki Pi 更新與備份腳本                     " -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # 1. Backup Database
-$databasePath = if ($env:DATABASE_PATH) { $env:DATABASE_PATH } else { "flashcards.db" }
+
 if (Test-Path $databasePath) {
     Write-Host "正在備份當前資料庫..." -ForegroundColor Yellow
     if (-not (Test-Path "backups")) {
@@ -21,7 +25,6 @@ if (Test-Path $databasePath) {
 
     $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
     $backupFile = "backups\flashcards_backup_$timestamp.db"
-    $python = if (Test-Path ".venv\Scripts\python.exe") { ".venv\Scripts\python.exe" } elseif (Test-Path "venv\Scripts\python.exe") { "venv\Scripts\python.exe" } else { $null }
     if (-not $python) { throw "找不到 Python 虛擬環境，無法安全備份 SQLite。" }
     & $python "scripts\sqlite_backup.py" $databasePath $backupFile
     if ($LASTEXITCODE -ne 0) { throw "資料庫備份或完整性檢查失敗。" }
@@ -35,18 +38,14 @@ if (Test-Path $databasePath) {
 if (Test-Path ".git") {
     Write-Host "偵測到 Git 儲存庫，嘗試拉取最新程式碼..." -ForegroundColor Yellow
     git pull
+    if ($LASTEXITCODE -ne 0) { throw "Git 更新失敗，已停止更新。" }
 }
 
 # 3. Update dependencies
-$venvPath = $null
-if (Test-Path ".venv") {
-    $venvPath = ".venv"
-} elseif (Test-Path "venv") {
-    $venvPath = "venv"
-}
 if ($venvPath) {
     Write-Host "正在更新 Python 依賴套件..." -ForegroundColor Yellow
     & ".\$venvPath\Scripts\pip.exe" install -r requirements.txt
+    if ($LASTEXITCODE -ne 0) { throw "套件更新失敗。" }
     Write-Host "套件更新完成。" -ForegroundColor Green
 } else {
     Write-Warning "未偵測到 venv 虛擬環境，請先執行 .\install.ps1"

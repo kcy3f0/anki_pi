@@ -3,10 +3,10 @@ from __future__ import annotations
 import csv
 import io
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import List, Tuple, Any, Dict
 from domain.protocols import DatabaseAdapter, CardScope, TimeProvider
-from domain.models import CardRow, CardState, ScheduledReview
+from domain.models import CardRow, CardState, ScheduledReview, DailyNewLimitReached
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +20,12 @@ class CardRepoImpl:
     def __init__(self, adapter: DatabaseAdapter, time_provider: TimeProvider):
         self.adapter = adapter
         self.time = time_provider
+
+    def _validate_front(self, front: str) -> str:
+        front = front.strip()
+        if len(front) > self.FIELD_MAX_LENGTH:
+            raise ValueError(f"正面最多 {self.FIELD_MAX_LENGTH} 個字元，請縮短後再試。")
+        return front
 
     def get_by_id(self, card_id: int) -> CardRow | None:
         rows = self.adapter.execute("SELECT * FROM cards WHERE id = ?", (card_id,))
@@ -44,6 +50,8 @@ class CardRepoImpl:
     def list(
         self, scope: CardScope, search: str = "", page: int = 1, limit: int = 50
     ) -> Tuple[List[CardRow], int]:
+        page = max(1, page)
+        limit = max(1, limit)
         offset = (page - 1) * limit
 
         params: list[Any] = []
@@ -55,7 +63,7 @@ class CardRepoImpl:
                 params.extend([f"%{search}%", f"%{search}%"])
         elif scope.get("folder_id"):
             query = """
-                SELECT c.* FROM cards c
+                SELECT DISTINCT c.* FROM cards c
                 JOIN card_decks cd ON c.id = cd.card_id
                 JOIN deck_folders df ON cd.deck_id = df.deck_id
                 WHERE df.folder_id = ?
@@ -146,8 +154,8 @@ class CardRepoImpl:
     def add(
         self, front: str, back: str, card_type: str, deck_ids: List[int]
     ) -> Tuple[int, bool]:
-        front_stripped = front.strip()[: self.FIELD_MAX_LENGTH]
-        back_stripped = back.strip()[: self.FIELD_MAX_LENGTH]
+        front_stripped = self._validate_front(front)
+        back_stripped = back.strip()
 
         def _tx(conn):
             cur = conn.cursor()
@@ -209,6 +217,8 @@ class CardRepoImpl:
     def update(
         self, card_id: int, front: str, back: str, card_type: str, deck_ids: List[int]
     ) -> None:
+        front = self._validate_front(front)
+
         def _tx(conn):
             cur = conn.cursor()
             cur.execute(
@@ -216,7 +226,7 @@ class CardRepoImpl:
                 UPDATE cards SET front = ?, back = ?, card_type = ? WHERE id = ?
             """,
                 (
-                    front.strip()[: self.FIELD_MAX_LENGTH],
+                    front,
                     back.strip(),
                     card_type,
                     card_id,
@@ -268,7 +278,7 @@ class CardRepoImpl:
                 try:
                     if not row or len(row) < 2:
                         continue
-                    front = row[0].strip()[: self.FIELD_MAX_LENGTH]
+                    front = self._validate_front(row[0])
                     back = row[1].strip()
                     if not front or not back:
                         continue
@@ -315,12 +325,6 @@ class CardRepoImpl:
                             )
                 except IndexError:
                     raise ValueError(f"CSV 第 {row_num} 行缺少必要的欄位！")
-
-            if imported_count > 0 or merged_count > 0:
-                from database import send_discord_message
-
-                msg = f"📋 批次匯入成功！\n- 新增單字卡：{imported_count} 張\n- 合併重複卡：{merged_count} 張"
-                send_discord_message(msg)
 
             return imported_count, merged_count
 
@@ -405,6 +409,8 @@ class CardRepoImpl:
         """Atomically persist a card's schedule and its matching review log."""
 
         def _tx(conn):
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
             if request_id:
                 cursor = conn.execute(
                     """
@@ -416,6 +422,30 @@ class CardRepoImpl:
                 )
                 if cursor.rowcount == 0:
                     return False
+            current = conn.execute(
+                "SELECT reps FROM cards WHERE id=?", (card_id,)
+            ).fetchone()
+            if current is not None and not current["reps"]:
+                setting = conn.execute(
+                    "SELECT value FROM settings WHERE key='daily_new_limit'"
+                ).fetchone()
+                try:
+                    limit = int(setting["value"]) if setting else 0
+                except (TypeError, ValueError):
+                    limit = 0
+                if limit > 0:
+                    day_start = self.time.day_cutoff_utc() - timedelta(days=1)
+                    learned = conn.execute(
+                        """SELECT COUNT(DISTINCT card_id) FROM revlog
+                           WHERE review_state=0 AND review_time >= ?
+                           AND id > CAST(COALESCE((SELECT value FROM settings
+                               WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)""",
+                        (self.time.format_iso(day_start),),
+                    ).fetchone()[0]
+                    if learned >= limit:
+                        raise DailyNewLimitReached(
+                            "今日新卡額度已用完，請重新載入學習清單。"
+                        )
             cursor = conn.execute(
                 """
                 UPDATE cards

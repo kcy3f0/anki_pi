@@ -190,7 +190,7 @@ class ExamSchedulerImpl:
                 return []
 
             total_days = (exam_date.date() - now.date()).days
-            if total_days <= 0:
+            if exam_date <= now:
                 return []
 
             new_card_ids = []
@@ -260,7 +260,7 @@ class ExamSchedulerImpl:
 
                     cap_date = cutoff_date if days_to_cutoff > 0 else exam_date
                     if scheduled_dt >= cap_date:
-                        scheduled_dt = cap_date - timedelta(minutes=1)
+                        scheduled_dt = max(now, cap_date - timedelta(minutes=1))
 
                     scheduled_str = self.time.format_iso(scheduled_dt)
                     updates.append((scheduled_str, card_id))
@@ -280,7 +280,7 @@ class ExamSchedulerImpl:
 
                     cap_date = cutoff_date if days_to_cutoff > 0 else exam_date
                     if scheduled_dt >= cap_date:
-                        scheduled_dt = cap_date - timedelta(minutes=1)
+                        scheduled_dt = max(now, cap_date - timedelta(minutes=1))
 
                     scheduled_str = self.time.format_iso(scheduled_dt)
                     updates.append((scheduled_str, card_id))
@@ -416,23 +416,17 @@ class ExamSchedulerImpl:
                 SELECT COUNT(DISTINCT card_id) as cnt
                 FROM revlog
                 WHERE review_state = 0 AND review_time >= ?
+                  AND id > CAST(COALESCE((SELECT value FROM settings
+                      WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)
                 """,
                 (self.time.format_iso(day_start_utc),),
             )
             learned_today = rows[0]["cnt"] if rows else 0
 
             remaining_new = max(0, limit_val - learned_today)
-            globally_available = self.adapter.execute(
-                """
-                SELECT id FROM cards
-                WHERE (reps = 0 OR reps IS NULL) AND next_review <= ?
-                ORDER BY next_review, id
-                LIMIT ?
-                """,
-                (self.time.format_iso(now), remaining_new),
-            )
-            allowed_ids = {row["id"] for row in globally_available}
-            new_cards = [card for card in new_cards if card.id in allowed_ids]
+            new_cards = sorted(new_cards, key=lambda c: (c.next_review, c.id))[
+                :remaining_new
+            ]
 
         next_due_at_str = self.time.format_iso(next_due_dt) if next_due_dt else None
         return DueCards(
@@ -767,11 +761,4 @@ class ExamSchedulerImpl:
 
             return imported_count
 
-        count = self.adapter.transaction(_tx)
-        if count > 0:
-            from domain.events import ExamsImportedEvent
-            from database import _notifier
-
-            _notifier.notify(ExamsImportedEvent(count=count))
-
-        return count
+        return self.adapter.transaction(_tx)

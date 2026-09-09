@@ -137,6 +137,9 @@
     let pollTimer = null;
     let countdownTimer = null;
     let isFetching = false;
+    let pendingFetch = false;
+    let queueVersion = 0;
+    let queueConfirmed = false;
 
     const csrfToken = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
 
@@ -189,30 +192,41 @@
     });
 
     function fetchCards(isBackground = false) {
-        if (isFetching) return;
+        if (isFetching || reviewSubmitting) {
+            pendingFetch = true;
+            return;
+        }
         isFetching = true;
-
+        pendingFetch = false;
+        const version = queueVersion;
         fetch(`/study/api/cards?type=${modeType}&id=${modeId}`)
-            .then(res => res.json())
+            .then(async res => {
+                const data = await res.json();
+                if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
+                return data;
+            })
             .then(data => {
-                isFetching = false;
-                if (data.error) {
-                    if (!isBackground) alert('載入記憶卡失敗！');
+                // A response started before an answer must not reinsert that card.
+                if (version !== queueVersion || reviewSubmitting) {
+                    pendingFetch = true;
                     return;
                 }
-
+                queueConfirmed = true;
                 nextDueAt = data.next_due_at || null;
-                const fetchedDue = data.due_cards || [];
-                const fetchedNew = data.new_cards || [];
-
-                mergeCardsIntoActiveQueue(fetchedDue, fetchedNew, isBackground);
+                mergeCardsIntoActiveQueue(data.due_cards || [], data.new_cards || [], isBackground);
             })
             .catch(err => {
-                isFetching = false;
                 console.error(err);
-                if (!isBackground) {
-                    alert('伺服器連線錯誤！');
+                if (!currentCard && activeQueue.length === 0) {
+                    queueConfirmed = false;
+                    renderEmptyOrWaitingState();
+                    waitingMessage.textContent = '無法確認剩餘卡片，請重新檢查。';
                 }
+                if (!isBackground) alert('載入記憶卡失敗，請重試。');
+            })
+            .finally(() => {
+                isFetching = false;
+                if (pendingFetch && !reviewSubmitting) fetchCards(true);
             });
     }
 
@@ -305,6 +319,14 @@
 
         clearInterval(countdownTimer);
         countdownTimer = null;
+
+        if (!queueConfirmed) {
+            completeFinishedState.classList.add('hidden');
+            completeWaitingState.classList.remove('hidden');
+            waitingTimerDisplay.textContent = '--:--';
+            waitingMessage.textContent = '正在確認剩餘卡片…';
+            return;
+        }
 
         if (nextDueAt) {
             const targetTime = new Date(nextDueAt).getTime();
@@ -462,6 +484,7 @@
     function submitReview(rating) {
         if (reviewSubmitting || !currentCard || ratingPanel.classList.contains('hidden')) return;
         reviewSubmitting = true;
+        queueVersion++;
         const reviewedCardId = currentCard.id;
         const reviewRequestId = (globalThis.crypto && crypto.randomUUID)
             ? crypto.randomUUID()
@@ -482,28 +505,40 @@
         })
         .then(async res => {
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+            if (!res.ok) {
+                const error = new Error(data.error || `HTTP ${res.status}`);
+                error.status = res.status;
+                throw error;
+            }
             return data;
         })
         .then(data => {
             if (data.error) {
-                alert('提交評估失敗！');
-                return;
+                throw new Error(data.error);
             }
 
             // Always remove the answered card. FSRS has already returned its
             // next due time; immediately re-queueing Again would bypass the
             // Learning/Relearning delay calculated by the scheduler.
             activeQueue = activeQueue.filter(card => card.id !== reviewedCardId);
+            queueConfirmed = false;
+            queueVersion++;
 
             updateProgressUI();
             showNextCard();
         })
         .catch(err => {
             console.error(err);
-            alert('送出作答結果時發生錯誤！');
+            alert(err.message || '送出作答結果時發生錯誤！');
             reviewSubmitting = false;
             document.querySelectorAll('.btn-rating').forEach(btn => btn.disabled = false);
+            if (err.status === 409) {
+                activeQueue = activeQueue.filter(card => card.reps > 0);
+                currentCard = null;
+                queueConfirmed = false;
+                showNextCard();
+            }
+            if (pendingFetch) fetchCards(true);
         });
     }
 

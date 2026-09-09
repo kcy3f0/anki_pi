@@ -6,7 +6,7 @@ from wtforms import (
     SelectMultipleField,
     widgets,
 )
-from wtforms.validators import DataRequired
+from wtforms.validators import DataRequired, Length
 
 
 class MultiCheckboxField(SelectMultipleField):
@@ -39,7 +39,11 @@ class EditDeckForm(DeckForm):
 
 class CardForm(FlaskForm):
     front = StringField(
-        "正面 (英文)", validators=[DataRequired(message="請輸入正面英文")]
+        "正面 (英文)",
+        validators=[
+            DataRequired(message="請輸入正面英文"),
+            Length(max=500, message="正面最多 500 個字元"),
+        ],
     )
     back = TextAreaField(
         "背面 (中文)", validators=[DataRequired(message="請輸入背面中文")]

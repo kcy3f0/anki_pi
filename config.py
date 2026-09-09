@@ -1,9 +1,11 @@
 import os
 import warnings
 from dotenv import load_dotenv
+from pathlib import Path
+from scripts.database_path import resolve_database_path
 
 # Load variables from .env file
-load_dotenv()
+load_dotenv(Path(__file__).resolve().parent / ".env")
 
 
 class Config:
@@ -19,5 +21,5 @@ class Config:
         )
         SECRET_KEY = "default-dev-secret-key-change-me"
 
-    DATABASE_PATH = os.environ.get("DATABASE_PATH", "flashcards.db")
+    DATABASE_PATH = str(resolve_database_path())
     DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")

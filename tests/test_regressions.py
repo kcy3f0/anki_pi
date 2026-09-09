@@ -2,8 +2,12 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+import sqlite3
+import os
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from contextlib import closing
 
 from adapters.sqlite_adapter import SqliteAdapter
 from domain.models import ExamScope, ScheduledReview
@@ -13,6 +17,8 @@ from repos.folder_deck_repo import FolderDeckRepoImpl
 from repos.settings_repo import SettingsRepoImpl
 from schedulers.exam_scheduler import ExamSchedulerImpl
 from scripts.sqlite_backup import backup_database
+from scripts.sqlite_restore import restore_database
+from scripts.database_path import resolve_database_path
 
 
 class PersistenceRegressionTests(unittest.TestCase):
@@ -80,6 +86,66 @@ class PersistenceRegressionTests(unittest.TestCase):
             backup.execute("SELECT value FROM settings WHERE key = ?", ("live",)),
             [{"value": "value"}],
         )
+
+    def test_restore_preserves_snapshot_and_live_connection_remains_valid(self):
+        self.adapter.execute("INSERT INTO settings VALUES('version','old')")
+        source = Path(self.temp_dir.name) / "source.db"
+        backup_database(self.db_path, source)
+        self.adapter.execute("UPDATE settings SET value='current'")
+        safety = Path(self.temp_dir.name) / "safety.db"
+        with closing(sqlite3.connect(self.db_path)) as live:
+            restore_database(source, self.db_path, safety)
+            self.assertEqual(
+                live.execute("SELECT value FROM settings").fetchone()[0], "old"
+            )
+            self.assertEqual(live.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+        snapshot = SqliteAdapter(str(safety), auto_init=False)
+        self.assertEqual(
+            snapshot.execute("SELECT value FROM settings")[0]["value"], "current"
+        )
+
+    def test_invalid_restore_source_never_changes_destination(self):
+        source = Path(self.temp_dir.name) / "invalid.db"
+        source.write_text("not a database")
+        self.adapter.execute("INSERT INTO settings VALUES('version','current')")
+        with self.assertRaises(sqlite3.DatabaseError):
+            restore_database(
+                source, self.db_path, Path(self.temp_dir.name) / "safety.db"
+            )
+        self.assertEqual(
+            self.adapter.execute("SELECT value FROM settings")[0]["value"], "current"
+        )
+
+    def test_restore_fails_boundedly_when_destination_is_locked(self):
+        source = Path(self.temp_dir.name) / "source.db"
+        backup_database(self.db_path, source)
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO settings VALUES('unsaved','value')")
+            with self.assertRaises((TimeoutError, sqlite3.OperationalError)):
+                restore_database(
+                    source,
+                    self.db_path,
+                    Path(self.temp_dir.name) / "safety.db",
+                    timeout=0.1,
+                )
+            conn.commit()
+            self.assertEqual(
+                conn.execute("SELECT value FROM settings").fetchone()[0], "value"
+            )
+        finally:
+            conn.close()
+
+    def test_database_path_reads_dotenv_and_honors_environment_override(self):
+        root = Path(self.temp_dir.name)
+        (root / ".env").write_text('DATABASE_PATH="data/custom db.sqlite"\n')
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(
+                resolve_database_path(root), root / "data" / "custom db.sqlite"
+            )
+        with patch.dict(os.environ, {"DATABASE_PATH": "override.db"}, clear=True):
+            self.assertEqual(resolve_database_path(root), root / "override.db")
 
     def test_day_cutoff_uses_0400_at_utc_plus_8(self):
         before_rollover = datetime(2026, 9, 6, 19, 59, tzinfo=timezone.utc)

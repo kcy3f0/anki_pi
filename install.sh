@@ -2,6 +2,7 @@
 
 # 確保腳本發生錯誤時停止執行
 set -e
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 # 顏色定義
 GREEN='\033[0;32m'
@@ -32,17 +33,19 @@ sudo apt-get update
 sudo apt-get install -y python3-pip python3-venv git
 
 # 2. 建立 Python 虛擬環境
-if [ ! -d "venv" ]; then
+VENV_DIR="venv"
+[ ! -d "venv" ] && [ -d ".venv" ] && VENV_DIR=".venv"
+if [ ! -d "$VENV_DIR" ]; then
     echo -e "${YELLOW}[INFO] 正在建立 Python 虛擬環境 (venv)...${NC}"
-    python3 -m venv venv
+    python3 -m venv "$VENV_DIR"
 else
     echo -e "${YELLOW}[INFO] 虛擬環境已存在，跳過建立。${NC}"
 fi
 
 # 3. 安裝 Python 依賴
 echo -e "${YELLOW}[INFO] 正在安裝 Python 套件...${NC}"
-./venv/bin/pip install --upgrade pip
-./venv/bin/pip install -r requirements.txt
+"./$VENV_DIR/bin/pip" install --upgrade pip
+"./$VENV_DIR/bin/pip" install -r requirements.txt
 
 # 4. 設定環境變數 (.env)
 if [ -f ".env" ]; then
@@ -80,8 +83,8 @@ After=network.target
 User=$USER_NAME
 Group=$USER_NAME
 WorkingDirectory=$PROJECT_DIR
-Environment="PATH=$PROJECT_DIR/venv/bin"
-ExecStart=$PROJECT_DIR/venv/bin/python $PROJECT_DIR/app.py
+Environment="PATH=$PROJECT_DIR/$VENV_DIR/bin"
+ExecStart=$PROJECT_DIR/$VENV_DIR/bin/python $PROJECT_DIR/app.py
 Restart=always
 
 [Install]

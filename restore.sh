@@ -2,6 +2,7 @@
 
 # 確保腳本發生錯誤時停止執行
 set -e
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 # 顏色定義
 GREEN='\033[0;32m'
@@ -10,7 +11,13 @@ RED='\033[0;31m'
 NC='\033[0m' # No Color
 
 BACKUP_DIR="backups"
-DB_FILE="flashcards.db"
+if [ -x "venv/bin/python" ]; then
+    PYTHON_BIN="venv/bin/python"
+else
+    PYTHON_BIN=".venv/bin/python"
+fi
+[ -x "$PYTHON_BIN" ] || { echo "找不到可用的 Python 虛擬環境"; exit 1; }
+DB_FILE=$("$PYTHON_BIN" scripts/database_path.py)
 
 # 檢查是否以 root 執行 (應該以一般使用者執行)
 if [ "$EUID" -eq 0 ]; then
@@ -31,7 +38,7 @@ fi
 echo -e "${YELLOW}[INFO] 可用的備份清單：${NC}"
 
 # 備份檔案陣列
-files=($(ls -t "$BACKUP_DIR"/flashcards_*.db 2>/dev/null))
+mapfile -t files < <(find "$BACKUP_DIR" -maxdepth 1 -name '*.db' -type f -printf '%T@ %p\n' | sort -nr | cut -d' ' -f2-)
 
 if [ ${#files[@]} -eq 0 ]; then
     echo -e "${RED}沒有找到任何備份檔案。${NC}"
@@ -70,7 +77,17 @@ if [[ "$confirm" != "y" && "$confirm" != "Y" ]]; then
 fi
 
 # 執行還原
-cp "$SELECTED_FILE" "$DB_FILE"
+service_was_active=0
+if command -v systemctl >/dev/null && systemctl is-active --quiet anki_pi; then
+    sudo systemctl stop anki_pi
+    service_was_active=1
+fi
+restart_service() {
+    if [ "$service_was_active" -eq 1 ]; then sudo systemctl start anki_pi; fi
+}
+trap restart_service EXIT
+SAFETY_BACKUP="$BACKUP_DIR/flashcards_before_restore_$(date +%Y%m%d_%H%M%S)_$$.db"
+"$PYTHON_BIN" scripts/sqlite_restore.py "$SELECTED_FILE" "$DB_FILE" "$SAFETY_BACKUP"
 echo -e "${GREEN}資料庫已成功還原！${NC}"
 
 # 嘗試解析 Commit Hash

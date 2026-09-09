@@ -4,6 +4,11 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, TypedDict
 
+
+class DailyNewLimitReached(ValueError):
+    """The global daily new-card allowance was consumed in another session."""
+
+
 # ===== 核心領域實體 =====
 
 

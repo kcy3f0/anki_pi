@@ -1,3 +1,5 @@
+from contextlib import closing
+from domain.models import DailyNewLimitReached
 from flask import Flask, render_template, request, redirect, url_for, flash, jsonify
 from flask_wtf.csrf import CSRFProtect, CSRFError
 from urllib.parse import urlparse, urljoin
@@ -205,9 +207,8 @@ def add_deck():
 @app.route("/decks/edit/<int:deck_id>", methods=["GET", "POST"])
 def edit_deck(deck_id):
     # Fetch deck name
-    conn = db.get_db_connection()
-    deck = conn.execute("SELECT * FROM decks WHERE id = ?", (deck_id,)).fetchone()
-    conn.close()
+    with closing(db.get_db_connection()) as conn:
+        deck = conn.execute("SELECT * FROM decks WHERE id = ?", (deck_id,)).fetchone()
 
     if not deck:
         flash("找不到該牌組！", "danger")
@@ -251,49 +252,42 @@ def delete_deck(deck_id):
 # Cards Routing
 
 
-@app.route("/cards")
-def cards_list():
+CARDS_PAGE_SIZE = 50
+
+
+def _render_cards_page(card_form=None, import_form=None, active_modal=None):
     search = request.args.get("search", "")
-    page = request.args.get("page", 1, type=int)
+    page = max(1, request.args.get("page", 1, type=int))
     deck_id = request.args.get("deck_id", None, type=int)
-    limit = 999999
-
-    current_deck = None
-    if deck_id:
-        conn = db.get_db_connection()
-        current_deck = conn.execute(
-            "SELECT * FROM decks WHERE id = ?", (deck_id,)
-        ).fetchone()
-        conn.close()
-
-    cards, total = db.get_all_cards_paged(search, page, limit, deck_id)
-
-    # Setup Forms
-    card_form = CardForm()
     decks_all = db.get_all_decks()
-    card_form.decks.choices = [(d["id"], d["name"]) for d in decks_all]
-    if deck_id:
-        card_form.decks.data = [deck_id]
-
-    import_form = ImportForm()
-    import_form.decks.choices = [(d["id"], d["name"]) for d in decks_all]
-    if deck_id:
-        import_form.decks.data = [deck_id]
-
-    total_pages = (total + limit - 1) // limit
-
+    choices = [(d["id"], d["name"]) for d in decks_all]
+    if card_form is None:
+        card_form = CardForm(formdata=None)
+        card_form.decks.data = [deck_id] if deck_id else []
+    if import_form is None:
+        import_form = ImportForm(formdata=None)
+        import_form.decks.data = [deck_id] if deck_id else []
+    card_form.decks.choices = choices
+    import_form.decks.choices = choices
+    cards, total = db.get_all_cards_paged(search, page, CARDS_PAGE_SIZE, deck_id)
     return render_template(
         "cards.html",
         cards=cards,
+        total=total,
         search=search,
         page=page,
-        total_pages=total_pages,
-        total=total,
+        total_pages=(total + CARDS_PAGE_SIZE - 1) // CARDS_PAGE_SIZE,
         card_form=card_form,
         import_form=import_form,
         deck_id=deck_id,
-        current_deck=current_deck,
+        current_deck=next((d for d in decks_all if d["id"] == deck_id), None),
+        active_modal=active_modal,
     )
+
+
+@app.route("/cards")
+def cards_list():
+    return _render_cards_page()
 
 
 @app.route("/cards/add", methods=["POST"])
@@ -321,35 +315,7 @@ def add_card():
         for field, errors in form.errors.items():
             for error in errors:
                 flash(f"建立失敗: {error}", "danger")
-        search = request.args.get("search", "")
-        page = request.args.get("page", 1, type=int)
-        deck_id = request.args.get("deck_id", None, type=int)
-        limit = 999999
-        current_deck = None
-        if deck_id:
-            conn = db.get_db_connection()
-            current_deck = conn.execute(
-                "SELECT * FROM decks WHERE id = ?", (deck_id,)
-            ).fetchone()
-            conn.close()
-        cards, total = db.get_all_cards_paged(search, page, limit, deck_id)
-        total_pages = (total + limit - 1) // limit
-        import_form = ImportForm()
-        import_form.decks.choices = form.decks.choices
-        if deck_id:
-            import_form.decks.data = [deck_id]
-        return render_template(
-            "cards.html",
-            cards=cards,
-            search=search,
-            page=page,
-            total_pages=total_pages,
-            total=total,
-            card_form=form,
-            import_form=import_form,
-            deck_id=deck_id,
-            current_deck=current_deck,
-        )
+    return _render_cards_page(card_form=form, active_modal="add-card-modal")
 
 
 @app.route("/cards/edit/<int:card_id>", methods=["GET", "POST"])
@@ -412,44 +378,11 @@ def import_csv():
             return redirect(url_for("cards_list"))
         except ValueError as e:
             flash(f"匯入失敗: {str(e)}", "danger")
-            return redirect(
-                request.referrer
-                if is_safe_url(request.referrer)
-                else url_for("cards_list")
-            )
     else:
         for field, errors in form.errors.items():
             for error in errors:
                 flash(f"匯入失敗: {error}", "danger")
-        search = request.args.get("search", "")
-        page = request.args.get("page", 1, type=int)
-        deck_id = request.args.get("deck_id", None, type=int)
-        limit = 999999
-        current_deck = None
-        if deck_id:
-            conn = db.get_db_connection()
-            current_deck = conn.execute(
-                "SELECT * FROM decks WHERE id = ?", (deck_id,)
-            ).fetchone()
-            conn.close()
-        cards, total = db.get_all_cards_paged(search, page, limit, deck_id)
-        total_pages = (total + limit - 1) // limit
-        card_form = CardForm()
-        card_form.decks.choices = form.decks.choices
-        if deck_id:
-            card_form.decks.data = [deck_id]
-        return render_template(
-            "cards.html",
-            cards=cards,
-            search=search,
-            page=page,
-            total_pages=total_pages,
-            total=total,
-            card_form=card_form,
-            import_form=form,
-            deck_id=deck_id,
-            current_deck=current_deck,
-        )
+    return _render_cards_page(import_form=form, active_modal="import-cards-modal")
 
 
 # Study Routing
@@ -457,9 +390,10 @@ def import_csv():
 
 @app.route("/study/deck/<int:deck_id>")
 def study_deck(deck_id):
-    conn = db.get_db_connection()
-    deck = conn.execute("SELECT name FROM decks WHERE id = ?", (deck_id,)).fetchone()
-    conn.close()
+    with closing(db.get_db_connection()) as conn:
+        deck = conn.execute(
+            "SELECT name FROM decks WHERE id = ?", (deck_id,)
+        ).fetchone()
     if not deck:
         flash("找不到該牌組！", "danger")
         return redirect(url_for("index"))
@@ -470,11 +404,10 @@ def study_deck(deck_id):
 
 @app.route("/study/folder/<int:folder_id>")
 def study_folder(folder_id):
-    conn = db.get_db_connection()
-    folder = conn.execute(
-        "SELECT name FROM folders WHERE id = ?", (folder_id,)
-    ).fetchone()
-    conn.close()
+    with closing(db.get_db_connection()) as conn:
+        folder = conn.execute(
+            "SELECT name FROM folders WHERE id = ?", (folder_id,)
+        ).fetchone()
     if not folder:
         flash("找不到該資料夾！", "danger")
         return redirect(url_for("index"))
@@ -485,9 +418,10 @@ def study_folder(folder_id):
 
 @app.route("/study/exam/<int:exam_id>")
 def study_exam(exam_id):
-    conn = db.get_db_connection()
-    exam = conn.execute("SELECT name FROM exams WHERE id = ?", (exam_id,)).fetchone()
-    conn.close()
+    with closing(db.get_db_connection()) as conn:
+        exam = conn.execute(
+            "SELECT name FROM exams WHERE id = ?", (exam_id,)
+        ).fetchone()
     if not exam:
         flash("找不到該考試行程！", "danger")
         return redirect(url_for("index"))
@@ -570,7 +504,10 @@ def review_card_api():
     if rating not in [1, 2, 3, 4]:
         return jsonify({"error": "Invalid rating"}), 400
 
-    next_review = db.submit_card_review(card_id, rating, request_id.strip())
+    try:
+        next_review = db.submit_card_review(card_id, rating, request_id.strip())
+    except DailyNewLimitReached as error:
+        return jsonify({"error": str(error)}), 409
     if not next_review:
         return jsonify({"error": "Card not found"}), 404
 

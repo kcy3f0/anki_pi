@@ -19,6 +19,10 @@
 </div>
 {% endif %}
 
+<div class="table-actions" style="margin-bottom: 16px;">
+    <button type="button" class="btn btn-primary" onclick="openModal('add-card-modal')">新增卡片</button>
+    <button type="button" class="btn btn-secondary" onclick="openModal('import-cards-modal')">CSV 匯入</button>
+</div>
 <!-- Search Bar -->
 <div class="search-container">
     <form action="{{ url_for('cards_list') }}" method="GET" class="search-form">
@@ -112,6 +116,7 @@
     {% endif %}
 </div>
 
+{% include '_card_modals.html' %}
 {% endblock %}
 
 {% block scripts %}

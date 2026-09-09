@@ -25,11 +25,12 @@ if (-not $pythonCheck) {
 $pyVersion = python --version
 Write-Host "Detected Python: $pyVersion" -ForegroundColor Green
 
+$venvPath = if (Test-Path "venv") { "venv" } elseif (Test-Path ".venv") { ".venv" } else { "venv" }
 # 2. Create Virtual Environment
-if (-not (Test-Path "venv")) {
+if (-not (Test-Path $venvPath)) {
     Write-Host "Creating Python virtual environment (venv)..." -ForegroundColor Yellow
-    python -m venv venv
-    if (Test-Path "venv") {
+    python -m venv $venvPath
+    if (Test-Path $venvPath) {
         Write-Host "Virtual environment created successfully." -ForegroundColor Green
     } else {
         Write-Error "Failed to create virtual environment!"
@@ -41,8 +42,8 @@ if (-not (Test-Path "venv")) {
 
 # 3. Upgrade pip and Install requirements
 Write-Host "Upgrading pip and installing requirements..." -ForegroundColor Yellow
-& ".\venv\Scripts\python.exe" -m pip install --upgrade pip -q
-& ".\venv\Scripts\pip.exe" install -r requirements.txt
+& ".\$venvPath\Scripts\python.exe" -m pip install --upgrade pip -q
+& ".\$venvPath\Scripts\pip.exe" install -r requirements.txt
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "Requirements installed successfully!" -ForegroundColor Green
@@ -92,7 +93,7 @@ try {
     $Shortcut = $WshShell.CreateShortcut($shortcutPath)
     $Shortcut.TargetPath = "cmd.exe"
     # Safely construct cmd.exe arguments with single quotes
-    $Shortcut.Arguments = '/c cd /d "' + $PSScriptRoot + '" && .\venv\Scripts\python.exe app.py'
+    $Shortcut.Arguments = '/c cd /d "' + $PSScriptRoot + '" && .\' + $venvPath + '\Scripts\python.exe app.py'
     $Shortcut.WorkingDirectory = $PSScriptRoot
     $Shortcut.Description = "Start Anki Pi Server"
     $Shortcut.Save()

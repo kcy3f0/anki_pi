@@ -39,6 +39,8 @@ class SystemTimeProvider:
         if tz_part:
             text = text[: -len(tz_part)]
         if "." in text:
+            if text.count(".") != 1:
+                return None
             base, micro = text.split(".")
             micro = micro[:6]
             text = f"{base}.{micro}"
@@ -66,8 +68,11 @@ class SystemTimeProvider:
         if tz_part == "Z" or tz_part == "+00:00" or tz_part == "-00:00" or not tz_part:
             return dt.replace(tzinfo=timezone.utc)
         else:
-            tz_info = datetime.fromisoformat(f"2020-01-01T00:00:00{tz_part}").tzinfo
-            return dt.replace(tzinfo=tz_info).astimezone(timezone.utc)
+            try:
+                tz_info = datetime.fromisoformat(f"2020-01-01T00:00:00{tz_part}").tzinfo
+                return dt.replace(tzinfo=tz_info).astimezone(timezone.utc)
+            except (ValueError, OverflowError):
+                return None
 
     def format_iso(self, dt: datetime | str | None) -> str:
         if not dt:

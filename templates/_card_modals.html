@@ -1,0 +1,40 @@
+{% for modal_id, modal_title, modal_form, endpoint in [
+    ('add-card-modal', '新增卡片', card_form, 'add_card'),
+    ('import-cards-modal', 'CSV 匯入', import_form, 'import_csv')
+] %}
+<div id="{{ modal_id }}" class="modal{% if active_modal == modal_id %} show{% endif %}">
+    <div class="modal-content">
+        <div class="modal-header">
+            <h3>{{ modal_title }}</h3>
+            <button type="button" class="close-btn" aria-label="關閉" onclick="closeModal('{{ modal_id }}')">&times;</button>
+        </div>
+        <form action="{{ url_for(endpoint, deck_id=deck_id|default(none), search=(search|default(none)) or none) }}" method="POST">
+            <div class="modal-body">
+                {% if modal_form.csrf_token is defined %}{{ modal_form.csrf_token(id=modal_id ~ '-csrf') }}{% endif %}
+                {% for field in modal_form if field.name != 'csrf_token' %}
+                <div class="form-group">
+                    <label for="{{ modal_id }}-{{ field.name }}">{{ field.label.text }}</label>
+                    {% if field.name == 'decks' %}
+                    <div class="checkbox-list">
+                        {% for value, label in field.choices %}
+                        <label class="checkbox-label">
+                            <input type="checkbox" name="decks" value="{{ value }}" {% if value in (field.data or []) %}checked{% endif %}> {{ label }}
+                        </label>
+                        {% else %}<p>請先建立至少一個牌組。</p>{% endfor %}
+                    </div>
+                    {% else %}
+                        {{ field(class='form-control', id=modal_id ~ '-' ~ field.name) }}
+                    {% endif %}
+                    {% for error in field.errors %}<p class="text-danger" role="alert">{{ error }}</p>{% endfor %}
+                </div>
+                {% endfor %}
+                {% if endpoint == 'import_csv' %}<p>每列格式：英文,中文。同正面的卡片將合併釋義。</p>{% endif %}
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" onclick="closeModal('{{ modal_id }}')">取消</button>
+                <button type="submit" class="btn btn-primary">{{ modal_title }}</button>
+            </div>
+        </form>
+    </div>
+</div>
+{% endfor %}

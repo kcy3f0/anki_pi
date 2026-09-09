@@ -16,7 +16,9 @@ class InMemoryAdapter:
         self.conn.commit()
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
-        return [dict(r) for r in self.conn.execute(sql, params).fetchall()]
+        with self.conn:
+            cursor = self.conn.execute(sql, params)
+            return [dict(r) for r in cursor.fetchall()] if cursor.description else []
 
     def execute_many(self, sql: str, params_list: list[tuple]) -> None:
         with self.conn:

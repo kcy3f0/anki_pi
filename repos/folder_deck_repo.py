@@ -156,9 +156,8 @@ class FolderDeckRepoImpl:
             conn.execute("DELETE FROM deck_folders WHERE deck_id = ?", (deck_id,))
             conn.execute("DELETE FROM card_decks WHERE deck_id = ?", (deck_id,))
             conn.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
-            conn.execute(
-                "DELETE FROM cards WHERE id NOT IN (SELECT DISTINCT card_id FROM card_decks)"
-            )
+            # Deleting a container preserves its cards and review history.
+            # Cards without decks remain available in the card library.
 
         self.adapter.transaction(_tx)
 

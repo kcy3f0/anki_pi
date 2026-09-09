@@ -2,6 +2,7 @@
 
 # 確保腳本發生錯誤時停止執行
 set -e
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 
 # 顏色定義
 GREEN='\033[0;32m'
@@ -24,7 +25,14 @@ echo -e "${YELLOW}[INFO] 專案路徑: $PROJECT_DIR${NC}"
 
 # 0. 備份資料庫
 echo -e "${YELLOW}[INFO] 正在備份資料庫...${NC}"
-DB_FILE="${DATABASE_PATH:-flashcards.db}"
+if [ -x "venv/bin/python" ]; then
+    VENV_DIR="venv"
+else
+    VENV_DIR=".venv"
+fi
+PYTHON_BIN="$VENV_DIR/bin/python"
+[ -x "$PYTHON_BIN" ] || { echo "找不到可用的 Python 虛擬環境"; exit 1; }
+DB_FILE=$("$PYTHON_BIN" scripts/database_path.py)
 BACKUP_DIR="backups"
 MAX_BACKUPS=5
 
@@ -34,13 +42,6 @@ if [ -f "$DB_FILE" ]; then
     COMMIT_HASH=$(git rev-parse --short HEAD)
     BACKUP_FILE="$BACKUP_DIR/flashcards_${TIMESTAMP}_${COMMIT_HASH}_update.db"
 
-    PYTHON_BIN=""
-    [ -x ".venv/bin/python" ] && PYTHON_BIN=".venv/bin/python"
-    [ -z "$PYTHON_BIN" ] && [ -x "venv/bin/python" ] && PYTHON_BIN="venv/bin/python"
-    if [ -z "$PYTHON_BIN" ]; then
-        echo -e "${RED}錯誤: 找不到 Python 虛擬環境，無法安全備份 SQLite。${NC}"
-        exit 1
-    fi
     "$PYTHON_BIN" scripts/sqlite_backup.py "$DB_FILE" "$BACKUP_FILE"
     echo -e "${GREEN}資料庫已備份並通過完整性檢查: $BACKUP_FILE${NC}"
 
@@ -63,11 +64,6 @@ if ! git pull; then
 fi
 
 # 2. 更新 Python 依賴
-if [ -d ".venv" ]; then
-    VENV_DIR=".venv"
-elif [ -d "venv" ]; then
-    VENV_DIR="venv"
-fi
 if [ -n "${VENV_DIR:-}" ]; then
     echo -e "${YELLOW}[INFO] 正在更新 Python 依賴...${NC}"
     "$VENV_DIR/bin/pip" install --upgrade pip

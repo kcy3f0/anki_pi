@@ -476,7 +476,14 @@
             spellResultAlert.textContent = "🎉 拼寫正確！";
             spellResultAlert.className = "spell-result-alert spell-success";
         } else {
-            spellResultAlert.innerHTML = `❌ 拼寫錯誤！<br>正確答案是：<strong class="font-outfit font-lg">${escapeHtml(currentCard.front)}</strong><br>您輸入的是：<strong>${escapeHtml(spellInput.value)}</strong>`;
+            spellResultAlert.innerHTML = `
+                <div class="spell-result-title">❌ 拼寫錯誤！</div>
+                <div class="spell-result-details">
+                    <span>正確答案是：</span>
+                    <strong class="font-outfit font-lg">${escapeHtml(currentCard.front)}</strong>
+                    <span>您輸入的是：</span>
+                    <strong>${escapeHtml(spellInput.value)}</strong>
+                </div>`;
             spellResultAlert.className = "spell-result-alert spell-error";
         }
     }

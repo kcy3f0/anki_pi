@@ -914,6 +914,18 @@ a.badge:active {
     font-weight: 500;
     line-height: 1.5;
 }
+.spell-result-title {
+    margin-bottom: 2px;
+}
+.spell-result-details {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    column-gap: 0.35em;
+    align-items: baseline;
+}
+.spell-result-details strong {
+    overflow-wrap: anywhere;
+}
 .spell-success {
     background-color: var(--success-light);
     color: var(--success-dark);

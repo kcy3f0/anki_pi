@@ -1,0 +1,43 @@
+[tool.pytest.ini_options]
+testpaths = ["tests", "test_exam_scheduling.py"]
+python_files = ["test_*.py"]
+pythonpath = ["."]
+
+[tool.ruff]
+target-version = "py311"
+exclude = [
+    ".venv",
+    "venv",
+    "backups",
+    "__pycache__",
+    ".git",
+    ".codegraph",
+    ".agents",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+ignore_missing_imports = true
+check_untyped_defs = true
+exclude = '(^\.venv/|^venv/|^backups/|^__pycache__/|^\.codegraph/|^\.agents/)'
+
+[[tool.mypy.overrides]]
+module = [
+    "database",
+    "adapters.memory_adapter",
+    "tests.test_api",
+    "tests.test_regressions",
+    "tests.test_report_fixes",
+    "test_api",
+    "test_regressions",
+    "test_report_fixes",
+    "docs.*",
+    "reproduce_20260908",
+]
+check_untyped_defs = false
+
+[tool.bandit]
+exclude_dirs = [".venv", "venv", "backups", "__pycache__", ".codegraph", ".agents"]
+skips = ["B101"]

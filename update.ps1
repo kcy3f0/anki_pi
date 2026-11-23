@@ -1,4 +1,4 @@
-# Windows Update Script for Anki Pi
+﻿# Windows Update Script for Anki Pi
 # Run this script with PowerShell.
 
 $ErrorActionPreference = 'Stop'
@@ -15,6 +15,8 @@ Write-Host "==================================================" -ForegroundColor
 Write-Host "       Anki Pi 更新與備份腳本                     " -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
+$maxBackups = 5
+
 # 1. Backup Database
 
 if (Test-Path $databasePath) {
@@ -24,12 +26,28 @@ if (Test-Path $databasePath) {
     }
 
     $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
-    $backupFile = "backups\flashcards_backup_$timestamp.db"
+    $commitHash = ""
+    if ((Test-Path ".git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
+        $commitHash = (& git rev-parse --short HEAD 2>$null | Select-Object -First 1)
+        if ($LASTEXITCODE -ne 0) { $commitHash = "" }
+    }
+    if ($commitHash) {
+        $backupFile = "backups\flashcards_${timestamp}_${commitHash}_update.db"
+    } else {
+        $backupFile = "backups\flashcards_${timestamp}_update.db"
+    }
+
     if (-not $python) { throw "找不到 Python 虛擬環境，無法安全備份 SQLite。" }
     & $python "scripts\sqlite_backup.py" $databasePath $backupFile
     if ($LASTEXITCODE -ne 0) { throw "資料庫備份或完整性檢查失敗。" }
 
     Write-Host "資料庫備份成功：$backupFile" -ForegroundColor Green
+
+    Get-ChildItem "backups\flashcards_*.db" -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -notlike "flashcards_before_restore_*" } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip $maxBackups |
+        Remove-Item -Force
 } else {
     Write-Host "未偵測到 flashcards.db，跳過備份。" -ForegroundColor Yellow
 }
@@ -44,7 +62,7 @@ if (Test-Path ".git") {
 # 3. Update dependencies
 if ($venvPath) {
     Write-Host "正在更新 Python 依賴套件..." -ForegroundColor Yellow
-    & ".\$venvPath\Scripts\pip.exe" install -r requirements.txt
+    & $python -m pip install -r requirements.txt
     if ($LASTEXITCODE -ne 0) { throw "套件更新失敗。" }
     Write-Host "套件更新完成。" -ForegroundColor Green
 } else {

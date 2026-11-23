@@ -1,29 +1,33 @@
 import math
 import atexit
 import os
+import sys
 import tempfile
 from datetime import datetime, timezone, timedelta
 
-_test_db_handle = tempfile.NamedTemporaryFile(
-    prefix="anki_pi_test_", suffix=".db", delete=False
-)
-_test_db_handle.close()
-os.environ["DATABASE_PATH"] = _test_db_handle.name
-os.environ["DISCORD_WEBHOOK_URL"] = ""
+if "database" not in sys.modules:
+    _test_db_handle = tempfile.NamedTemporaryFile(
+        prefix="anki_pi_test_", suffix=".db", delete=False
+    )
+    _test_db_handle.close()
+    os.environ["DATABASE_PATH"] = _test_db_handle.name
+    os.environ["DISCORD_WEBHOOK_URL"] = ""
 
+    def _cleanup_test_database() -> None:
+        try:
+            if os.path.exists(_test_db_handle.name):
+                os.unlink(_test_db_handle.name)
+        except OSError:
+            # Windows may still be finalizing a SQLite handle during interpreter exit.
+            pass
 
-def _cleanup_test_database():
-    try:
-        if os.path.exists(_test_db_handle.name):
-            os.unlink(_test_db_handle.name)
-    except OSError:
-        # Windows may still be finalizing a SQLite handle during interpreter exit.
-        pass
-
-
-atexit.register(_cleanup_test_database)
+    atexit.register(_cleanup_test_database)
 
 import database as db  # noqa: E402
+
+
+def _in_placeholders(items: list[int]) -> str:
+    return ",".join("?" for _ in items)
 
 
 def test_exam_scheduling():
@@ -96,9 +100,10 @@ def test_exam_scheduling():
         ).fetchall()
 
         print("Distributed review times for Exam 1:")
-        dates = []
+        dates: list[datetime] = []
         for c in updated_cards:
             dt = db.parse_db_datetime(c["next_review"])
+            assert dt is not None, f"Invalid next_review datetime: {c['next_review']}"
             dates.append(dt)
             print(f"  Card ID {c['id']}: next_review = {c['next_review']}")
 
@@ -118,6 +123,7 @@ def test_exam_scheduling():
         # Call review API
         next_review_str = db.submit_card_review(card_to_review, 3)  # Good rating
         next_review_dt = db.parse_db_datetime(next_review_str)
+        assert next_review_dt is not None
         print(f"New scheduled next_review: {next_review_str}")
 
         # Cap date is exam_1_date - 1 day
@@ -170,9 +176,10 @@ def test_exam_scheduling():
             (deck_id,),
         ).fetchall()
         print("Distributed review times after Exam 1 expired (now targeting Exam 2):")
-        dates_2 = []
+        dates_2: list[datetime] = []
         for c in updated_cards:
             dt = db.parse_db_datetime(c["next_review"])
+            assert dt is not None, f"Invalid next_review datetime: {c['next_review']}"
             dates_2.append(dt)
             print(f"  Card ID {c['id']}: next_review = {c['next_review']}")
 
@@ -188,6 +195,7 @@ def test_exam_scheduling():
         print("Reviewing card again targeting Exam 2...")
         next_review_str_2 = db.submit_card_review(card_to_review, 3)
         next_review_dt_2 = db.parse_db_datetime(next_review_str_2)
+        assert next_review_dt_2 is not None
         expected_cap_2 = exam_2_date - timedelta(days=1)
         assert (
             next_review_dt_2 <= expected_cap_2 + timedelta(seconds=5)
@@ -306,6 +314,7 @@ def test_exam_scheduling_new_cards_cutoff():
         ).fetchone()
         conn.close()
         db_exam_date_1 = db.parse_db_datetime(exam_row_1["date"])
+        assert db_exam_date_1 is not None
 
         # Mimic database.py dynamic distribution logic
         total_days_1 = (db_exam_date_1.date() - now.date()).days
@@ -320,7 +329,8 @@ def test_exam_scheduling_new_cards_cutoff():
         expected_count_1 = math.ceil(10 / days_for_new_1)
 
         # Verify dynamic count in get_study_cards
-        new_study, due_study = db.get_study_cards(deck_id=deck_id)
+        study_res_1 = db.get_study_cards(deck_id=deck_id)
+        new_study = study_res_1.new_cards
         print(
             f"get_study_cards returned {len(new_study)} new cards for today (Expected: {expected_count_1})."
         )
@@ -331,20 +341,19 @@ def test_exam_scheduling_new_cards_cutoff():
         # Verify distribute_exam_cards schedule
         conn = db.get_db_connection()
         scheduled_new = conn.execute(
-            "SELECT id, next_review FROM cards WHERE id IN ({})".format(
-                ",".join(map(str, new_card_ids))
-            )
+            f"SELECT id, next_review FROM cards WHERE id IN ({_in_placeholders(new_card_ids)})",  # nosec B608
+            tuple(new_card_ids),
         ).fetchall()
         scheduled_late = conn.execute(
-            "SELECT id, next_review FROM cards WHERE id IN ({})".format(
-                ",".join(map(str, late_card_ids))
-            )
+            f"SELECT id, next_review FROM cards WHERE id IN ({_in_placeholders(late_card_ids)})",  # nosec B608
+            tuple(late_card_ids),
         ).fetchall()
         conn.close()
 
         print("Checking new cards schedule dates (should be before cutoff date):")
         for row in scheduled_new:
             dt = db.parse_db_datetime(row["next_review"])
+            assert dt is not None
             print(f"  New card {row['id']}: next_review = {row['next_review']}")
             if days_to_cutoff_1 > 0:
                 assert (
@@ -358,6 +367,7 @@ def test_exam_scheduling_new_cards_cutoff():
         print("Checking late cards schedule dates (should be before exam date):")
         for row in scheduled_late:
             dt = db.parse_db_datetime(row["next_review"])
+            assert dt is not None
             print(f"  Late card {row['id']}: next_review = {row['next_review']}")
             assert (
                 dt < db_exam_date_1
@@ -370,16 +380,12 @@ def test_exam_scheduling_new_cards_cutoff():
         conn.execute("DELETE FROM exam_decks WHERE exam_id = ?", (exam_id_1,))
         # Reset card next_reviews for a clean slate
         conn.execute(
-            "UPDATE cards SET next_review = ? WHERE id IN ({})".format(
-                ",".join(map(str, new_card_ids))
-            ),
-            (now_str,),
+            f"UPDATE cards SET next_review = ? WHERE id IN ({_in_placeholders(new_card_ids)})",  # nosec B608
+            (now_str, *new_card_ids),
         )
         conn.execute(
-            "UPDATE cards SET next_review = ? WHERE id IN ({})".format(
-                ",".join(map(str, late_card_ids))
-            ),
-            (late_review_str,),
+            f"UPDATE cards SET next_review = ? WHERE id IN ({_in_placeholders(late_card_ids)})",  # nosec B608
+            (late_review_str, *late_card_ids),
         )
         conn.commit()
         conn.close()
@@ -399,6 +405,7 @@ def test_exam_scheduling_new_cards_cutoff():
         ).fetchone()
         conn.close()
         db_exam_date_2 = db.parse_db_datetime(exam_row_2["date"])
+        assert db_exam_date_2 is not None
 
         # Mimic database.py dynamic distribution logic
         total_days_2 = (db_exam_date_2.date() - now.date()).days
@@ -413,7 +420,8 @@ def test_exam_scheduling_new_cards_cutoff():
         expected_count_2 = math.ceil(10 / days_for_new_2)
 
         # Verify dynamic count in get_study_cards
-        new_study_2, due_study_2 = db.get_study_cards(deck_id=deck_id)
+        study_res_2 = db.get_study_cards(deck_id=deck_id)
+        new_study_2 = study_res_2.new_cards
         print(
             f"get_study_cards returned {len(new_study_2)} new cards for today (Expected: {expected_count_2})."
         )
@@ -424,9 +432,8 @@ def test_exam_scheduling_new_cards_cutoff():
         # Verify distribute_exam_cards schedule
         conn = db.get_db_connection()
         scheduled_new_2 = conn.execute(
-            "SELECT id, next_review FROM cards WHERE id IN ({})".format(
-                ",".join(map(str, new_card_ids))
-            )
+            f"SELECT id, next_review FROM cards WHERE id IN ({_in_placeholders(new_card_ids)})",  # nosec B608
+            tuple(new_card_ids),
         ).fetchall()
         conn.close()
 
@@ -435,6 +442,7 @@ def test_exam_scheduling_new_cards_cutoff():
         )
         for row in scheduled_new_2:
             dt = db.parse_db_datetime(row["next_review"])
+            assert dt is not None
             print(f"  New card {row['id']}: next_review = {row['next_review']}")
             assert (
                 dt < db_exam_date_2
@@ -509,7 +517,8 @@ def test_study_cards_by_exam_id():
         )
 
         # Get cards by exam_id
-        new_study, due_study = db.get_study_cards(exam_id=exam_id)
+        study_res = db.get_study_cards(exam_id=exam_id)
+        new_study = study_res.new_cards
 
         # Verify that all 3 cards are returned since reps=0 and they are in the scope of the exam
         assert len(new_study) > 0, "No new study cards returned for exam_id!"
@@ -827,7 +836,9 @@ def test_desired_retention_scheduling():
         db.submit_card_review(c1_id, 3)  # Rating: Good
 
         c1_updated = db.get_card_by_id(c1_id)
+        assert c1_updated is not None
         c1_due = db.parse_db_datetime(c1_updated["next_review"])
+        assert c1_due is not None
 
         # Create card 2 (retention 0.99)
         db.set_setting("desired_retention", "0.99")
@@ -871,7 +882,9 @@ def test_desired_retention_scheduling():
         db.submit_card_review(c2_id, 3)  # Rating: Good
 
         c2_updated = db.get_card_by_id(c2_id)
+        assert c2_updated is not None
         c2_due = db.parse_db_datetime(c2_updated["next_review"])
+        assert c2_due is not None
 
         print(f"Desired Retention 0.70 -> Next Review: {c1_due}")
         print(f"Desired Retention 0.99 -> Next Review: {c2_due}")
@@ -959,6 +972,7 @@ def test_fsrs_scheduling_fixes():
         # Now review the card.
         next_review_str = db.submit_card_review(cap_card_id, 3)  # Good
         next_review_dt = db.parse_db_datetime(next_review_str)
+        assert next_review_dt is not None
 
         # Verify it is not capped to now
         time_diff = abs((next_review_dt - now).total_seconds())
@@ -1034,8 +1048,8 @@ def test_fsrs_scheduling_fixes():
         conn.close()
 
         # Get study cards
-        new_cards, due_cards = db.get_study_cards(deck_id=deck_id)
-        due_ids = [c["id"] for c in due_cards]
+        study_res = db.get_study_cards(deck_id=deck_id)
+        due_ids = [c["id"] for c in study_res.due_cards]
 
         # Card A (Review) should be due because it's due within today's rollover limit
         # Card B (Learning) should NOT be due because it requires waiting 10 minutes
@@ -1061,6 +1075,7 @@ def test_fsrs_scheduling_fixes():
 
 def test_daily_new_limit_behavior():
     print("=== Starting Daily New Limit Behavior Test ===")
+    original_limit = db.get_setting("daily_new_limit")
     conn = db.get_db_connection()
     cur = conn.cursor()
     cur.execute("INSERT INTO decks (name) VALUES (?)", ("Daily Limit Test Deck",))
@@ -1089,29 +1104,39 @@ def test_daily_new_limit_behavior():
     try:
         # 1. When daily_new_limit is 0 (unlimited), all 25 cards should be returned
         db.set_setting("daily_new_limit", "0")
-        new_cards, _ = db.get_study_cards(deck_id=deck_id)
+        res_0 = db.get_study_cards(deck_id=deck_id)
         assert (
-            len(new_cards) == 25
-        ), f"Expected 25 cards for limit=0, got {len(new_cards)}"
+            len(res_0.new_cards) == 25
+        ), f"Expected 25 cards for limit=0, got {len(res_0.new_cards)}"
         print("[PASS] Limit=0 correctly returns all 25 new cards.")
 
         # 2. When daily_new_limit is 10, exactly 10 cards should be returned
         db.set_setting("daily_new_limit", "10")
-        new_cards, _ = db.get_study_cards(deck_id=deck_id)
+        res_10 = db.get_study_cards(deck_id=deck_id)
         assert (
-            len(new_cards) == 10
-        ), f"Expected 10 cards for limit=10, got {len(new_cards)}"
+            len(res_10.new_cards) == 10
+        ), f"Expected 10 cards for limit=10, got {len(res_10.new_cards)}"
         print("[PASS] Limit=10 correctly caps new cards to 10.")
 
         # 3. Setting back to 0 should restore unlimited
         db.set_setting("daily_new_limit", "0")
-        new_cards, _ = db.get_study_cards(deck_id=deck_id)
+        res_reset = db.get_study_cards(deck_id=deck_id)
         assert (
-            len(new_cards) == 25
-        ), f"Expected 25 cards for limit=0, got {len(new_cards)}"
+            len(res_reset.new_cards) == 25
+        ), f"Expected 25 cards for limit=0, got {len(res_reset.new_cards)}"
         print("[PASS] Resetting limit=0 correctly restores unlimited.")
 
     finally:
+        if original_limit is not None:
+            db.set_setting("daily_new_limit", original_limit)
+        else:
+            conn = db.get_db_connection()
+            try:
+                with conn:
+                    conn.execute("DELETE FROM settings WHERE key = 'daily_new_limit'")
+            finally:
+                conn.close()
+
         conn = db.get_db_connection()
         conn.execute(
             "DELETE FROM cards WHERE id IN (SELECT card_id FROM card_decks WHERE deck_id = ?)",
@@ -1126,53 +1151,53 @@ def test_daily_new_limit_behavior():
 
 def test_next_due_at_calculation():
     print("=== Starting Next Due At Calculation Test ===")
-    from datetime import datetime, timedelta, timezone
 
     deck_id = db.create_deck("Test Next Due Deck")
     c1, _ = db.add_card("apple_test_next_due", "蘋果", "recognize", [deck_id])
     c2, _ = db.add_card("banana_test_next_due", "香蕉", "recognize", [deck_id])
 
-    now = datetime.now(timezone.utc)
-    in_5_min = now + timedelta(minutes=5)
-    in_3_days = now + timedelta(days=3)
+    try:
+        now = datetime.now(timezone.utc)
+        in_5_min = now + timedelta(minutes=5)
+        in_3_days = now + timedelta(days=3)
 
-    conn = db.get_db_connection()
-    # c1: 5 分鐘後到期 (Learning 狀態)
-    conn.execute(
-        "UPDATE cards SET state=1, reps=1, next_review=? WHERE id=?",
-        (in_5_min.isoformat(), c1),
-    )
-    # c2: 3 天後到期 (超過今天的 day cutoff)
-    conn.execute(
-        "UPDATE cards SET state=2, reps=2, next_review=? WHERE id=?",
-        (in_3_days.isoformat(), c2),
-    )
-    conn.commit()
-    conn.close()
+        conn = db.get_db_connection()
+        # c1: 5 分鐘後到期 (Learning 狀態)
+        conn.execute(
+            "UPDATE cards SET state=1, reps=1, next_review=? WHERE id=?",
+            (in_5_min.isoformat(), c1),
+        )
+        # c2: 3 天後到期 (超過今天的 day cutoff)
+        conn.execute(
+            "UPDATE cards SET state=2, reps=2, next_review=? WHERE id=?",
+            (in_3_days.isoformat(), c2),
+        )
+        conn.commit()
+        conn.close()
 
-    res = db.get_study_cards(deck_id=deck_id)
-    assert len(res.new_cards) == 0, "Should have 0 new cards"
-    assert len(res.due_cards) == 0, "Should have 0 due cards right now"
-    assert (
-        res.next_due_at is not None
-    ), "next_due_at should be computed for today's card"
+        res = db.get_study_cards(deck_id=deck_id)
+        assert len(res.new_cards) == 0, "Should have 0 new cards"
+        assert len(res.due_cards) == 0, "Should have 0 due cards right now"
+        assert (
+            res.next_due_at is not None
+        ), "next_due_at should be computed for today's card"
 
-    dt = db.parse_db_datetime(res.next_due_at)
-    assert dt is not None
-    # Verify dt is roughly around in_5_min
-    diff = abs((dt - in_5_min).total_seconds())
-    assert diff < 5, f"Expected close to in_5_min, got diff {diff}s"
+        dt = db.parse_db_datetime(res.next_due_at)
+        assert dt is not None
+        # Verify dt is roughly around in_5_min
+        diff = abs((dt - in_5_min).total_seconds())
+        assert diff < 5, f"Expected close to in_5_min, got diff {diff}s"
 
-    print("[PASS] next_due_at computed successfully within day cutoff.")
-
-    # Cleanup
-    conn = db.get_db_connection()
-    conn.execute("DELETE FROM card_decks WHERE deck_id = ?", (deck_id,))
-    conn.execute("DELETE FROM cards WHERE id IN (?, ?)", (c1, c2))
-    conn.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
-    conn.commit()
-    conn.close()
-    print("Next Due Test clean up done.")
+        print("[PASS] next_due_at computed successfully within day cutoff.")
+    finally:
+        # Cleanup
+        conn = db.get_db_connection()
+        conn.execute("DELETE FROM card_decks WHERE deck_id = ?", (deck_id,))
+        conn.execute("DELETE FROM cards WHERE id IN (?, ?)", (c1, c2))
+        conn.execute("DELETE FROM decks WHERE id = ?", (deck_id,))
+        conn.commit()
+        conn.close()
+        print("Next Due Test clean up done.")
 
 
 if __name__ == "__main__":

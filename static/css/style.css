@@ -23,6 +23,10 @@
 
     --accent: #0ea5e9;
     --accent-light: #e0f2fe;
+    --accent-dark: #0369a1;
+
+    --surface-subtle: rgba(0, 0, 0, 0.02);
+    --badge-num-bg: rgba(0, 0, 0, 0.06);
 
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.05);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.08), 0 2px 4px -2px rgba(0, 0, 0, 0.08);
@@ -61,6 +65,10 @@
     --danger-dark: #fecaca;
 
     --accent-light: #0c4a6e;
+    --accent-dark: #bae6fd;
+
+    --surface-subtle: rgba(255, 255, 255, 0.04);
+    --badge-num-bg: rgba(255, 255, 255, 0.1);
 
     --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.3);
     --shadow-md: 0 4px 6px -1px rgba(0, 0, 0, 0.4), 0 2px 4px -2px rgba(0, 0, 0, 0.4);
@@ -104,6 +112,10 @@ a {
 }
 a:hover {
     color: var(--primary-hover);
+}
+:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
 }
 
 /* Header */
@@ -320,7 +332,7 @@ a:hover {
 }
 .flash-info {
     background-color: var(--accent-light);
-    color: #0369a1;
+    color: var(--accent-dark);
 }
 .flash-icon {
     font-size: 1.2rem;
@@ -390,7 +402,7 @@ a:hover {
 }
 .folder-header {
     padding: 16px 20px;
-    background-color: rgba(0, 0, 0, 0.02);
+    background-color: var(--surface-subtle);
     border-bottom: 1px solid var(--border-color);
     display: flex;
     align-items: center;
@@ -479,7 +491,7 @@ a.badge:active {
 }
 .badge-new {
     background-color: var(--accent-light);
-    color: #0369a1;
+    color: var(--accent-dark);
 }
 .badge-spell-type {
     background-color: var(--primary-light);
@@ -487,7 +499,7 @@ a.badge:active {
 }
 .badge-recognize-type {
     background-color: var(--success-light);
-    color: var(--success);
+    color: var(--success-dark);
 }
 .badge-deck-name {
     background-color: var(--bg-primary);
@@ -511,8 +523,7 @@ a.badge:active {
     left: 0;
     width: 100%;
     height: 100%;
-    background-color: rgba(0, 0, 0, 0.4);
-    backdrop-filter: blur(4px);
+    background-color: rgba(15, 23, 42, 0.55);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -552,9 +563,17 @@ a.badge:active {
     font-size: 1.25rem;
 }
 .close-btn {
+    background: none;
+    border: none;
+    padding: 4px 6px;
+    line-height: 1;
     font-size: 1.5rem;
     cursor: pointer;
     color: var(--text-secondary);
+    border-radius: var(--radius-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
 }
 .close-btn:hover {
     color: var(--text-primary);
@@ -640,7 +659,7 @@ a.badge:active {
     border-bottom: 1px solid var(--border-color);
 }
 .data-table th {
-    background-color: rgba(0, 0, 0, 0.01);
+    background-color: var(--surface-subtle);
     font-weight: 600;
     color: var(--text-secondary);
     font-size: 0.9rem;
@@ -776,13 +795,15 @@ a.badge:active {
     margin-bottom: 32px;
 }
 .flip-card {
-    height: 380px;
+    min-height: 340px;
+}
+.flip-card.can-flip {
     cursor: pointer;
 }
 .flip-card-inner {
-    position: relative;
+    display: grid;
     width: 100%;
-    height: 100%;
+    min-height: 340px;
     text-align: center;
     transform-style: preserve-3d;
 }
@@ -790,19 +811,20 @@ a.badge:active {
     transform: rotateY(180deg);
 }
 .flip-card-front, .flip-card-back {
-    position: absolute;
+    grid-area: 1 / 1;
     width: 100%;
-    height: 100%;
+    min-height: 340px;
     -webkit-backface-visibility: hidden;
     backface-visibility: hidden;
     border: 1px solid var(--border-color);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-lg);
-    padding: 40px;
+    padding: 36px 40px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
     align-items: center;
+    gap: 16px;
 }
 .flip-card-front {
     background-color: var(--bg-secondary);
@@ -839,10 +861,46 @@ a.badge:active {
 .back-text-container {
     font-size: 1.35rem;
     line-height: 1.6;
-    overflow-y: auto;
-    max-height: 220px;
+    overflow-wrap: anywhere;
     width: 100%;
     text-align: center;
+}
+.study-error-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 16px;
+    margin-bottom: 16px;
+    border-radius: var(--radius-md);
+    background-color: var(--danger-light);
+    color: var(--danger-dark);
+    border: 1px solid var(--danger);
+    font-size: 0.92rem;
+    font-weight: 500;
+}
+.study-error-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+}
+.study-loading-state {
+    background-color: var(--bg-secondary);
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-sm);
+    padding: 64px 24px;
+    text-align: center;
+    color: var(--text-secondary);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+}
+.study-loading-state i {
+    font-size: 2rem;
+    color: var(--primary);
 }
 .card-actions-row {
     display: flex;
@@ -967,7 +1025,7 @@ a.badge:active {
     transform: translateY(-2px);
 }
 .rating-num {
-    background-color: rgba(0, 0, 0, 0.05);
+    background-color: var(--badge-num-bg);
     width: 24px;
     height: 24px;
     border-radius: 50%;
@@ -1060,7 +1118,7 @@ a.badge:active {
 }
 .settings-card-header {
     padding: 16px 24px;
-    background-color: rgba(0, 0, 0, 0.01);
+    background-color: var(--surface-subtle);
     border-bottom: 1px solid var(--border-color);
 }
 .settings-card-header h2 {
@@ -1136,8 +1194,35 @@ a.badge:active {
 .text-muted {
     color: var(--text-secondary);
 }
+.text-primary {
+    color: var(--primary);
+}
+.text-danger {
+    color: var(--danger);
+}
+.text-success {
+    color: var(--success);
+}
+.text-sm {
+    font-size: 0.85rem;
+}
+.mt-3 {
+    margin-top: 12px;
+}
+.mt-4 {
+    margin-top: 16px;
+}
+.mb-3 {
+    margin-bottom: 12px;
+}
+.mb-4 {
+    margin-bottom: 16px;
+}
+.mb-5 {
+    margin-bottom: 20px;
+}
 
-/* Keyframes */
+/* Keyframes & Icon Animations */
 @keyframes slideIn {
     from {
         opacity: 0;
@@ -1148,24 +1233,228 @@ a.badge:active {
         transform: translateY(0);
     }
 }
+@keyframes spin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
+}
+.fa-spin {
+    animation: spin 1s linear infinite;
+}
 
-/* Exam Schedule Styles */
+/* Exam Schedule & Shared Card/Tab/Settings Styles */
 .expired-exam-card {
     opacity: 0.75;
-    border-style: dashed !important;
+    border-style: dashed;
+}
+.upcoming-exams-section {
+    margin-bottom: 32px;
+}
+.section-heading {
+    font-family: var(--font-display);
+    font-size: 1.35rem;
+    margin-bottom: 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.exams-cards-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    gap: 20px;
+    animation: slideIn 0.4s ease-out;
+}
+.exam-summary-card {
+    background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary));
+    border: 1px solid var(--border-color);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+    padding: 20px;
+    transition: transform 0.2s ease, border-color 0.2s ease;
+    position: relative;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+}
+.exam-summary-card::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 4px;
+    background: linear-gradient(90deg, var(--primary), var(--accent));
 }
 .exam-summary-card:hover {
     transform: translateY(-2px);
-    border-color: var(--primary) !important;
+    border-color: var(--primary);
+}
+.exam-summary-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    margin-bottom: 12px;
+    gap: 8px;
+}
+.exam-summary-title {
+    font-family: var(--font-display);
+    font-size: 1.2rem;
+    font-weight: 700;
+    margin-top: 4px;
+}
+.exam-countdown-badge {
+    background-color: var(--danger-light);
+    color: var(--danger-dark);
+    font-weight: 700;
+    font-size: 0.85rem;
+    padding: 6px 12px;
+    white-space: nowrap;
+}
+.exam-summary-body {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    margin-top: 8px;
+}
+.exam-meta-row {
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+.exam-scope-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 8px;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.exam-scope-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+.exam-card-body {
+    padding: 20px;
+}
+.exam-scope-block {
+    margin-top: 8px;
+}
+.exam-scope-label {
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+    display: block;
+    margin-bottom: 6px;
+}
+.progress-bar-container {
+    background-color: var(--border-color);
+    border-radius: 9999px;
+    height: 8px;
+    overflow: hidden;
+    margin-bottom: 16px;
+}
+.progress-bar-fill {
+    background: linear-gradient(90deg, var(--success), #34d399);
+    height: 100%;
+    transition: width 0.3s ease;
+}
+.empty-state-icon {
+    font-size: 3rem;
+    color: var(--text-secondary);
+    margin-bottom: 12px;
+    display: block;
+}
+.tabs-card {
+    max-width: 100%;
+    padding: 24px;
+}
+.tabs-nav {
+    display: flex;
+    border-bottom: 1px solid var(--border-color);
+    margin-bottom: 20px;
+    gap: 16px;
+}
+.tab-btn {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 8px 12px;
+    font-family: var(--font-sans);
+    font-size: 0.95rem;
+    font-weight: 500;
+    cursor: pointer;
+    color: var(--text-secondary);
+    transition: color 0.2s ease, border-color 0.2s ease;
 }
 .tab-btn:hover {
-    color: var(--primary) !important;
+    color: var(--primary);
 }
-.tab-btn:focus {
-    outline: none;
+.tab-btn.active {
+    border-bottom-color: var(--primary);
+    color: var(--primary);
+    font-weight: 600;
 }
-.exams-cards-grid {
-    animation: slideIn 0.4s ease-out;
+.tab-content {
+    display: none;
+}
+.tab-content.active-content {
+    display: block;
+}
+.deck-filter-indicator {
+    background-color: var(--primary-light);
+    color: var(--primary);
+    padding: 12px 20px;
+    border-radius: var(--radius-md);
+    margin-bottom: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
+    font-weight: 500;
+}
+.deck-filter-clear {
+    background-color: var(--bg-secondary);
+    border-color: var(--border-color);
+}
+.settings-section-desc {
+    margin-bottom: 20px;
+}
+.settings-section-desc h3 {
+    margin-bottom: 8px;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+.settings-section-desc p {
+    color: var(--text-secondary);
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+.settings-actions-end {
+    margin-top: 20px;
+    display: flex;
+    justify-content: flex-end;
+}
+.settings-number-input {
+    max-width: 180px;
+}
+.settings-weights-input {
+    font-family: monospace;
+    font-size: 0.85rem;
+}
+.settings-download-link {
+    display: inline-flex;
+    margin-top: 10px;
 }
 .folder-card {
     animation: slideIn 0.3s ease-out;
@@ -1213,7 +1502,7 @@ a.badge:active {
         display: none !important;
     }
 
-    /* Mobile Bottom Navigation Bar (Premium Glassmorphism) */
+    /* Mobile Bottom Navigation Bar */
     .mobile-nav {
         display: flex;
         position: fixed;
@@ -1221,9 +1510,7 @@ a.badge:active {
         left: 0;
         right: 0;
         height: 60px;
-        background-color: rgba(255, 255, 255, 0.85);
-        backdrop-filter: blur(16px);
-        -webkit-backdrop-filter: blur(16px);
+        background-color: rgba(255, 255, 255, 0.97);
         border-top: 1px solid var(--border-color);
         box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.06);
         z-index: 999;
@@ -1233,8 +1520,20 @@ a.badge:active {
     }
 
     .dark-mode .mobile-nav {
-        background-color: rgba(18, 24, 36, 0.85);
+        background-color: rgba(18, 24, 36, 0.97);
         box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.3);
+    }
+
+    body.study-page .mobile-nav {
+        display: none;
+    }
+
+    body.study-page .app-content {
+        padding-bottom: 24px !important;
+    }
+
+    body.study-page .app-footer {
+        padding-bottom: 20px;
     }
 
     .mobile-nav-link {
@@ -1348,9 +1647,11 @@ a.badge:active {
         padding: 10px 0;
         display: flex;
         justify-content: space-between;
-        align-items: center;
+        align-items: flex-start;
+        gap: 12px;
         font-size: 0.9rem;
         text-align: right;
+        overflow-wrap: anywhere;
     }
 
     .dark-mode .data-table td {
@@ -1373,9 +1674,8 @@ a.badge:active {
     .data-table td:nth-of-type(7):before { content: "操作"; font-weight: 600; color: var(--text-secondary); }
 
     .data-table td:before {
-        float: left;
+        flex-shrink: 0;
         text-align: left;
-        margin-right: 15px;
     }
 
     /* Card list search container */
@@ -1395,14 +1695,26 @@ a.badge:active {
 
 /* Small Screens & Mobile Phones (576px and down) */
 @media (max-width: 576px) {
-    /* Hide text inside deck action buttons on mobile, keeping only icons for cleaner design */
-    .deck-actions .btn {
-        font-size: 0 !important;
-        padding: 6px 8px !important;
+    .deck-item {
+        flex-wrap: wrap;
+        gap: 10px;
     }
-    .deck-actions .btn i {
-        font-size: 0.9rem !important;
-        margin-right: 0 !important;
+    .deck-info {
+        flex: 1 1 100%;
+        justify-content: space-between;
+    }
+    .deck-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+    /* Keep accessible 38px+ touch targets on mobile while hiding verbose labels */
+    .deck-actions .btn {
+        min-width: 38px;
+        min-height: 38px;
+        padding: 8px 10px;
+    }
+    .deck-actions .btn .btn-label {
+        display: none;
     }
 
     /* Study Page Improvements */
@@ -1434,18 +1746,20 @@ a.badge:active {
     .study-card-container {
         margin-bottom: 16px;
     }
-    .flip-card {
-        height: 290px !important;
+    .flip-card,
+    .flip-card-inner,
+    .flip-card-front,
+    .flip-card-back {
+        min-height: 260px;
     }
     .flip-card-front, .flip-card-back {
-        padding: 20px !important;
+        padding: 20px;
     }
     .card-word {
-        font-size: 1.85rem !important;
+        font-size: 1.85rem;
     }
     .back-text-container {
-        font-size: 1.1rem !important;
-        max-height: 150px !important;
+        font-size: 1.1rem;
     }
 
     /* Interaction Panel */
@@ -1492,15 +1806,15 @@ a.badge:active {
 
     /* Form modifications on mobile */
     .form-container-card {
-        padding: 16px !important;
+        padding: 16px;
     }
 
-    /* Force 1-column layouts for inline elements */
+    /* Force 1-column layouts on small mobile */
     .exams-cards-grid {
-        grid-template-columns: 1fr !important;
+        grid-template-columns: 1fr;
     }
     .exam-summary-card {
-        padding: 16px !important;
+        padding: 16px;
     }
 }
 
@@ -1718,4 +2032,13 @@ a.badge:active {
 @keyframes bounce {
     0%, 100% { transform: translateY(0); }
     50% { transform: translateY(-8px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
 }

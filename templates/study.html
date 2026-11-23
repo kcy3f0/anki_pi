@@ -1,9 +1,10 @@
 {% extends "base.html" %}
 
 {% block title %}學習模式 - {{ title }}{% endblock %}
+{% block body_class %}study-page{% endblock %}
 
 {% block content %}
-<div class="study-wrapper">
+<div class="study-wrapper" id="study-wrapper" data-mode-type="{{ mode_type }}" data-mode-id="{{ mode_id }}">
     <!-- Header -->
     <div class="study-header">
         <div class="study-header-left">
@@ -16,8 +17,23 @@
         </div>
     </div>
 
+    <!-- Non-blocking Error Banner -->
+    <div class="study-error-banner hidden" id="study-error-banner" role="alert">
+        <span id="study-error-text"></span>
+        <div class="study-error-actions">
+            <button type="button" class="btn btn-xs btn-primary" id="study-error-retry">重試</button>
+            <button type="button" class="btn btn-xs btn-outline-secondary" id="study-error-dismiss" aria-label="關閉錯誤訊息">關閉</button>
+        </div>
+    </div>
+
+    <!-- Initial Loading State (prevents flash of empty card) -->
+    <div class="study-loading-state" id="study-loading-state">
+        <i class="fa-solid fa-spinner fa-spin"></i>
+        <p>正在載入學習卡片…</p>
+    </div>
+
     <!-- Main Study Card Area -->
-    <div class="study-card-container">
+    <div class="study-card-container hidden">
         <!-- The Flip Card -->
         <div class="flip-card" id="flip-card">
             <div class="flip-card-inner">
@@ -30,7 +46,7 @@
                         <h1 class="card-word font-outfit" id="front-text">載入中...</h1>
                     </div>
                     <div class="card-actions-row">
-                        <button class="btn-dict" id="dict-btn" title="Cambridge 字典"><i class="fa-solid fa-book"></i></button>
+                        <button type="button" class="btn-dict" id="dict-btn" title="Cambridge 字典" aria-label="查詢 Cambridge 字典"><i class="fa-solid fa-book"></i></button>
                     </div>
                 </div>
 
@@ -45,8 +61,7 @@
                         </div>
                     </div>
                     <div class="card-actions-row" id="back-actions-row">
-                        <!-- Dict will also be visible here for reference -->
-                        <button class="btn-dict" id="dict-btn-back" title="Cambridge 字典"><i class="fa-solid fa-book"></i></button>
+                        <button type="button" class="btn-dict" id="dict-btn-back" title="Cambridge 字典" aria-label="查詢 Cambridge 字典"><i class="fa-solid fa-book"></i></button>
                     </div>
                 </div>
             </div>
@@ -54,14 +69,13 @@
     </div>
 
     <!-- Interaction Panel -->
-    <div class="study-interaction-panel">
-
+    <div class="study-interaction-panel hidden">
         <!-- 1. Spell Mode Text Input Panel -->
         <div class="spell-input-panel hidden" id="spell-panel">
             <p class="spell-prompt"><i class="fa-solid fa-pen-clip"></i> 請輸入英文拼寫：</p>
             <div class="spell-input-group">
-                <input type="text" id="spell-input" class="form-control spell-text-field" placeholder="在這裡拼寫單字..." autocomplete="off" autofocus>
-                <button class="btn btn-primary" id="spell-submit-btn">送出答案</button>
+                <input type="text" id="spell-input" class="form-control spell-text-field" placeholder="在這裡拼寫單字..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
+                <button type="button" class="btn btn-primary" id="spell-submit-btn">送出答案</button>
             </div>
         </div>
 
@@ -69,26 +83,26 @@
 
         <!-- 2. "Show Answer" Panel -->
         <div class="show-answer-panel" id="show-answer-panel">
-            <button class="btn btn-primary btn-lg btn-block" id="btn-show-answer">
+            <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-show-answer">
                 <i class="fa-solid fa-eye"></i> 顯示答案 (Space)
             </button>
         </div>
 
         <!-- 3. FSRS Rating Buttons Panel -->
         <div class="rating-panel hidden" id="rating-panel">
-            <button class="btn-rating btn-again" data-rating="1">
+            <button type="button" class="btn-rating btn-again" data-rating="1">
                 <span class="rating-num">1</span>
                 <span class="rating-text">忘記 (Again)</span>
             </button>
-            <button class="btn-rating btn-hard" data-rating="2">
+            <button type="button" class="btn-rating btn-hard" data-rating="2">
                 <span class="rating-num">2</span>
                 <span class="rating-text">困難 (Hard)</span>
             </button>
-            <button class="btn-rating btn-good" data-rating="3">
+            <button type="button" class="btn-rating btn-good" data-rating="3">
                 <span class="rating-num">3</span>
                 <span class="rating-text">普通 (Good)</span>
             </button>
-            <button class="btn-rating btn-easy" data-rating="4">
+            <button type="button" class="btn-rating btn-easy" data-rating="4">
                 <span class="rating-num">4</span>
                 <span class="rating-text">簡單 (Easy)</span>
             </button>
@@ -112,7 +126,7 @@
             <h2>稍作休息！</h2>
             <p id="waiting-message">下一張單字將於稍後可複習。</p>
             <div class="waiting-timer" id="waiting-timer-display">--:--</div>
-            <div class="complete-actions" style="margin-top: 24px;">
+            <div class="complete-actions mt-4">
                 <button type="button" class="btn btn-primary" id="btn-recheck-now"><i class="fa-solid fa-rotate"></i> 立即重新檢查</button>
                 <a href="{{ url_for('index') }}" class="btn btn-secondary"><i class="fa-solid fa-home"></i> 返回儀表板</a>
             </div>
@@ -122,530 +136,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
-    const modeType = "{{ mode_type }}";
-    const modeId = parseInt("{{ mode_id }}");
-
-
-    let dueQueue = [];
-    let newQueue = [];
-    let activeQueue = []; // Current active session cards
-    let currentCard = null;
-    let spellShownSide = 'front'; // In spell mode, is front or back shown initially
-    let reviewSubmitting = false;
-    let nextDueAt = null;
-    let pollTimer = null;
-    let countdownTimer = null;
-    let isFetching = false;
-    let pendingFetch = false;
-    let queueVersion = 0;
-    let queueConfirmed = false;
-
-    const csrfToken = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
-
-    // DOM Elements
-    const flipCard = document.getElementById('flip-card');
-    const dueCountEl = document.getElementById('due-count');
-    const newCountEl = document.getElementById('new-count');
-    const frontText = document.getElementById('front-text');
-    const backText = document.getElementById('back-text');
-    const frontTypeBadge = document.getElementById('front-type-badge');
-    const backTypeBadge = document.getElementById('back-type-badge');
-    const dictBtn = document.getElementById('dict-btn');
-    const dictBtnBack = document.getElementById('dict-btn-back');
-
-    const showAnswerPanel = document.getElementById('show-answer-panel');
-    const btnShowAnswer = document.getElementById('btn-show-answer');
-    const ratingPanel = document.getElementById('rating-panel');
-
-    const spellPanel = document.getElementById('spell-panel');
-    const spellInput = document.getElementById('spell-input');
-    const spellSubmitBtn = document.getElementById('spell-submit-btn');
-    const spellResultAlert = document.getElementById('spell-result');
-    const completeScreen = document.getElementById('complete-screen');
-    const completeFinishedState = document.getElementById('complete-finished-state');
-    const completeWaitingState = document.getElementById('complete-waiting-state');
-    const waitingMessage = document.getElementById('waiting-message');
-    const waitingTimerDisplay = document.getElementById('waiting-timer-display');
-    const btnRecheckNow = document.getElementById('btn-recheck-now');
-    const btnRecheckFinished = document.getElementById('btn-recheck-finished');
-    const studyWrapper = document.querySelector('.study-wrapper');
-    const cardContainer = document.querySelector('.study-card-container');
-    const interactionPanel = document.querySelector('.study-interaction-panel');
-
-    // XSS 防護：HTML 轉義函數
-    function escapeHtml(unsafe) {
-        if (unsafe == null) return '';
-        return String(unsafe)
-            .replace(/&/g, "&amp;")
-            .replace(/</g, "&lt;")
-            .replace(/>/g, "&gt;")
-            .replace(/"/g, "&quot;")
-            .replace(/'/g, "&#039;");
-    }
-
-    // Load cards on page load
-    window.addEventListener('DOMContentLoaded', () => {
-        fetchCards(false);
-        setupEventListeners();
-        startAutoPolling();
-    });
-
-    function fetchCards(isBackground = false) {
-        if (isFetching || reviewSubmitting) {
-            pendingFetch = true;
-            return;
-        }
-        isFetching = true;
-        pendingFetch = false;
-        const version = queueVersion;
-        fetch(`/study/api/cards?type=${modeType}&id=${modeId}`)
-            .then(async res => {
-                const data = await res.json();
-                if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
-                return data;
-            })
-            .then(data => {
-                // A response started before an answer must not reinsert that card.
-                if (version !== queueVersion || reviewSubmitting) {
-                    pendingFetch = true;
-                    return;
-                }
-                queueConfirmed = true;
-                nextDueAt = data.next_due_at || null;
-                mergeCardsIntoActiveQueue(data.due_cards || [], data.new_cards || [], isBackground);
-            })
-            .catch(err => {
-                console.error(err);
-                if (!currentCard && activeQueue.length === 0) {
-                    queueConfirmed = false;
-                    renderEmptyOrWaitingState();
-                    waitingMessage.textContent = '無法確認剩餘卡片，請重新檢查。';
-                }
-                if (!isBackground) alert('載入記憶卡失敗，請重試。');
-            })
-            .finally(() => {
-                isFetching = false;
-                if (pendingFetch && !reviewSubmitting) fetchCards(true);
-            });
-    }
-
-    function mergeCardsIntoActiveQueue(fetchedDue, fetchedNew, isBackground) {
-        // Collect IDs of cards currently in play
-        const existingIds = new Set(activeQueue.map(c => c.id));
-        if (currentCard) {
-            existingIds.add(currentCard.id);
-        }
-
-        // Filter out cards that are already present
-        const incomingDue = fetchedDue.filter(c => !existingIds.has(c.id));
-        const incomingNew = fetchedNew.filter(c => !existingIds.has(c.id));
-
-        shuffleArray(incomingDue);
-        shuffleArray(incomingNew);
-
-        if (activeQueue.length === 0 && !currentCard) {
-            // First load or empty state
-            activeQueue = [...incomingDue, ...incomingNew];
-            updateProgressUI();
-            if (activeQueue.length > 0) {
-                hideCompleteScreen();
-                showNextCard();
-            } else {
-                renderEmptyOrWaitingState();
-            }
-            return;
-        }
-
-        // If currently in session, seamlessly insert incoming due cards:
-        // Rule: Existing cards remain undisturbed. Incoming due cards go after
-        // existing review cards (reps > 0) and before remaining new cards (reps === 0).
-        if (incomingDue.length > 0 || incomingNew.length > 0) {
-            const currentDueCards = activeQueue.filter(c => c.reps > 0);
-            const currentNewCards = activeQueue.filter(c => c.reps === 0);
-
-            activeQueue = [
-                ...currentDueCards,
-                ...incomingDue,
-                ...currentNewCards,
-                ...incomingNew
-            ];
-
-            updateProgressUI();
-
-            // If we were showing the waiting/complete screen and new cards arrived, resume studying!
-            if (!completeScreen.classList.contains('hidden') && activeQueue.length > 0) {
-                hideCompleteScreen();
-                showNextCard();
-            }
-        } else {
-            updateProgressUI();
-            if (activeQueue.length === 0 && !currentCard) {
-                renderEmptyOrWaitingState();
-            }
-        }
-    }
-
-    function shuffleArray(array) {
-        for (let i = array.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [array[i], array[j]] = [array[j], array[i]];
-        }
-    }
-
-    function updateProgressUI() {
-        let dueRemaining = activeQueue.filter(c => c.reps > 0).length;
-        let newRemaining = activeQueue.filter(c => c.reps === 0).length;
-        if (currentCard) {
-            if (currentCard.reps > 0) dueRemaining++;
-            else newRemaining++;
-        }
-        dueCountEl.textContent = dueRemaining;
-        newCountEl.textContent = newRemaining;
-    }
-
-    function hideCompleteScreen() {
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-        completeScreen.classList.add('hidden');
-        cardContainer.classList.remove('hidden');
-        interactionPanel.classList.remove('hidden');
-    }
-
-    function renderEmptyOrWaitingState() {
-        cardContainer.classList.add('hidden');
-        interactionPanel.classList.add('hidden');
-        completeScreen.classList.remove('hidden');
-
-        clearInterval(countdownTimer);
-        countdownTimer = null;
-
-        if (!queueConfirmed) {
-            completeFinishedState.classList.add('hidden');
-            completeWaitingState.classList.remove('hidden');
-            waitingTimerDisplay.textContent = '--:--';
-            waitingMessage.textContent = '正在確認剩餘卡片…';
-            return;
-        }
-
-        if (nextDueAt) {
-            const targetTime = new Date(nextDueAt).getTime();
-            const now = Date.now();
-            const diffSeconds = Math.round((targetTime - now) / 1000);
-
-            if (diffSeconds > 0) {
-                completeFinishedState.classList.add('hidden');
-                completeWaitingState.classList.remove('hidden');
-                updateCountdownDisplay(targetTime);
-
-                countdownTimer = setInterval(() => {
-                    const remaining = updateCountdownDisplay(targetTime);
-                    if (remaining <= 0) {
-                        clearInterval(countdownTimer);
-                        countdownTimer = null;
-                        waitingMessage.textContent = "卡片已到期，正在載入...";
-                        fetchCards(false);
-                    }
-                }, 1000);
-                return;
-            }
-        }
-
-        // No upcoming card today or next_due_at is already in the past (try fetch once, otherwise finished)
-        completeWaitingState.classList.add('hidden');
-        completeFinishedState.classList.remove('hidden');
-    }
-
-    function updateCountdownDisplay(targetTime) {
-        const remainingSeconds = Math.max(0, Math.round((targetTime - Date.now()) / 1000));
-        const minutes = Math.floor(remainingSeconds / 60);
-        const seconds = remainingSeconds % 60;
-
-        const formattedTime = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-        waitingTimerDisplay.textContent = formattedTime;
-
-        if (minutes > 0) {
-            waitingMessage.textContent = `下一張單字將於約 ${minutes} 分鐘後可複習`;
-        } else {
-            waitingMessage.textContent = `下一張單字將於約 ${seconds} 秒後可複習`;
-        }
-        return remainingSeconds;
-    }
-
-    function startAutoPolling() {
-        stopAutoPolling();
-        pollTimer = setInterval(() => {
-            // Only poll if tab is visible
-            if (!document.hidden) {
-                fetchCards(true);
-            }
-        }, 20000); // 20s
-    }
-
-    function stopAutoPolling() {
-        if (pollTimer) {
-            clearInterval(pollTimer);
-            pollTimer = null;
-        }
-    }
-
-    function showNextCard() {
-        // Reset card flip and state
-        flipCard.classList.remove('flipped');
-        spellResultAlert.classList.add('hidden');
-        spellResultAlert.className = "spell-result-alert hidden";
-        spellInput.value = "";
-        reviewSubmitting = false;
-        document.querySelectorAll('.btn-rating').forEach(btn => btn.disabled = false);
-
-        if (activeQueue.length === 0) {
-            currentCard = null;
-            updateProgressUI();
-            renderEmptyOrWaitingState();
-            // Also trigger an immediate check in case cards became due while finishing
-            fetchCards(true);
-            return;
-        }
-
-        currentCard = activeQueue.shift();
-        updateProgressUI();
-
-        // Populate Front / Back text (使用 textContent 防止 XSS)
-        frontText.textContent = currentCard.front;
-        // Format back text (newlines to br) - 先轉義再替換換行
-        backText.innerHTML = escapeHtml(currentCard.back).replace(/\n/g, '<br>');
-
-        // Set type badges
-        const typeText = currentCard.card_type === 'spell' ? '拼寫卡 (spell)' : '認得卡 (recognize)';
-        const badgeClass = currentCard.card_type === 'spell' ? 'badge-spell-type' : 'badge-recognize-type';
-
-        frontTypeBadge.textContent = typeText;
-        frontTypeBadge.className = `badge ${badgeClass}`;
-        backTypeBadge.textContent = typeText;
-        backTypeBadge.className = `badge ${badgeClass}`;
-
-        // Reset display panel states
-        spellPanel.classList.add('hidden');
-        ratingPanel.classList.add('hidden');
-        showAnswerPanel.classList.add('hidden');
-
-        // Check Mode
-        if (currentCard.card_type === 'spell') {
-            // In spell mode, 50% chance to show front first (recognize), 50% chance to show back first (spell)
-            spellShownSide = Math.random() < 0.5 ? 'front' : 'back';
-
-            if (spellShownSide === 'back') {
-                // Show back initially (flip it!)
-                flipCard.classList.add('flipped');
-                spellPanel.classList.remove('hidden');
-                showAnswerPanel.classList.add('hidden');
-                requestAnimationFrame(() => spellInput.focus());
-            } else {
-                showAnswerPanel.classList.remove('hidden');
-            }
-        } else {
-            // Recognize mode: always show front first
-            spellShownSide = 'front';
-            showAnswerPanel.classList.remove('hidden');
-        }
-    }
-
-    function showAnswer() {
-        if (spellShownSide === 'back') {
-            flipCard.classList.remove('flipped');
-        } else {
-            flipCard.classList.add('flipped');
-        }
-        showAnswerPanel.classList.add('hidden');
-        ratingPanel.classList.remove('hidden');
-    }
-
-    function handleSpellingSubmit() {
-        if (spellPanel.classList.contains('hidden') || !currentCard) return;
-        const userInput = spellInput.value.trim().toLowerCase();
-        const correctWord = currentCard.front.trim().toLowerCase();
-
-        spellPanel.classList.add('hidden');
-        spellResultAlert.classList.remove('hidden');
-        ratingPanel.classList.remove('hidden');
-
-        // Show front side so the correct answer is visible.
-        flipCard.classList.remove('flipped');
-
-        if (userInput === correctWord) {
-            spellResultAlert.textContent = "🎉 拼寫正確！";
-            spellResultAlert.className = "spell-result-alert spell-success";
-        } else {
-            spellResultAlert.innerHTML = `
-                <div class="spell-result-title">❌ 拼寫錯誤！</div>
-                <div class="spell-result-details">
-                    <span>正確答案是：</span>
-                    <strong class="font-outfit font-lg">${escapeHtml(currentCard.front)}</strong>
-                    <span>您輸入的是：</span>
-                    <strong>${escapeHtml(spellInput.value)}</strong>
-                </div>`;
-            spellResultAlert.className = "spell-result-alert spell-error";
-        }
-    }
-
-    function submitReview(rating) {
-        if (reviewSubmitting || !currentCard || ratingPanel.classList.contains('hidden')) return;
-        reviewSubmitting = true;
-        queueVersion++;
-        const reviewedCardId = currentCard.id;
-        const reviewRequestId = (globalThis.crypto && crypto.randomUUID)
-            ? crypto.randomUUID()
-            : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-        document.querySelectorAll('.btn-rating').forEach(btn => btn.disabled = true);
-
-        fetch('/study/api/review', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRFToken': csrfToken
-            },
-            body: JSON.stringify({
-                card_id: reviewedCardId,
-                rating: rating,
-                request_id: reviewRequestId
-            })
-        })
-        .then(async res => {
-            const data = await res.json().catch(() => ({}));
-            if (!res.ok) {
-                const error = new Error(data.error || `HTTP ${res.status}`);
-                error.status = res.status;
-                throw error;
-            }
-            return data;
-        })
-        .then(data => {
-            if (data.error) {
-                throw new Error(data.error);
-            }
-
-            // Always remove the answered card. FSRS has already returned its
-            // next due time; immediately re-queueing Again would bypass the
-            // Learning/Relearning delay calculated by the scheduler.
-            activeQueue = activeQueue.filter(card => card.id !== reviewedCardId);
-            queueConfirmed = false;
-            queueVersion++;
-
-            updateProgressUI();
-            showNextCard();
-        })
-        .catch(err => {
-            console.error(err);
-            alert(err.message || '送出作答結果時發生錯誤！');
-            reviewSubmitting = false;
-            document.querySelectorAll('.btn-rating').forEach(btn => btn.disabled = false);
-            if (err.status === 409) {
-                activeQueue = activeQueue.filter(card => card.reps > 0);
-                currentCard = null;
-                queueConfirmed = false;
-                showNextCard();
-            }
-            if (pendingFetch) fetchCards(true);
-        });
-    }
-
-
-    function openDictionary(word) {
-        const cleanWord = encodeURIComponent(word.trim().replace(/\s+/g, '-'));
-        const url = `https://dictionary.cambridge.org/dictionary/english-chinese-traditional/${cleanWord}`;
-        window.open(url, '_blank');
-    }
-
-    function setupEventListeners() {
-        // Show Answer Button
-        btnShowAnswer.addEventListener('click', showAnswer);
-
-        // Click Card to show answer
-        flipCard.addEventListener('click', () => {
-            if (!showAnswerPanel.classList.contains('hidden')) {
-                showAnswer();
-            }
-        });
-
-        // Spell submit
-        spellSubmitBtn.addEventListener('click', handleSpellingSubmit);
-        spellInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                handleSpellingSubmit();
-            }
-        });
-
-        // Dictionary Buttons
-        const openDictLink = () => openDictionary(currentCard.front);
-        dictBtn.addEventListener('click', (e) => { e.stopPropagation(); openDictLink(); });
-        dictBtnBack.addEventListener('click', (e) => { e.stopPropagation(); openDictLink(); });
-
-        // Rating Buttons
-        document.querySelectorAll('.btn-rating').forEach(btn => {
-            btn.addEventListener('click', (e) => {
-                const rating = parseInt(btn.getAttribute('data-rating'));
-                submitReview(rating);
-            });
-        });
-
-        // Keyboard Shortcuts
-        document.addEventListener('keydown', (e) => {
-            // Ignore shortcuts while the user is typing an answer.
-            if (document.activeElement === spellInput) return;
-
-            // Space key to show answer
-            if (e.key === ' ' || e.key === 'Spacebar') {
-                e.preventDefault();
-                if (!showAnswerPanel.classList.contains('hidden')) {
-                    showAnswer();
-                }
-            }
-
-            // Keys 1, 2, 3, 4 for rating
-            if (!ratingPanel.classList.contains('hidden')) {
-                if (e.key === '1') submitReview(1);
-                if (e.key === '2') submitReview(2);
-                if (e.key === '3') submitReview(3);
-                if (e.key === '4') submitReview(4);
-            }
-        });
-
-        // Recheck buttons on waiting / finished screens
-        if (btnRecheckNow) {
-            btnRecheckNow.addEventListener('click', () => {
-                btnRecheckNow.disabled = true;
-                const origHtml = btnRecheckNow.innerHTML;
-                btnRecheckNow.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 檢查中...';
-                fetchCards(false);
-                setTimeout(() => {
-                    btnRecheckNow.disabled = false;
-                    btnRecheckNow.innerHTML = origHtml;
-                }, 1000);
-            });
-        }
-
-        if (btnRecheckFinished) {
-            btnRecheckFinished.addEventListener('click', () => {
-                btnRecheckFinished.disabled = true;
-                const origHtml = btnRecheckFinished.innerHTML;
-                btnRecheckFinished.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 檢查中...';
-                fetchCards(false);
-                setTimeout(() => {
-                    btnRecheckFinished.disabled = false;
-                    btnRecheckFinished.innerHTML = origHtml;
-                }, 1000);
-            });
-        }
-
-        // Visibility Change: pause when backgrounded, immediately check and resume when active
-        document.addEventListener('visibilitychange', () => {
-            if (document.hidden) {
-                stopAutoPolling();
-            } else {
-                fetchCards(true);
-                startAutoPolling();
-            }
-        });
-    }
-</script>
+<script src="{{ url_for('static', filename='js/study.js') }}"></script>
 {% endblock %}

@@ -1,0 +1,26 @@
+<div class="deck-item">
+    <div class="deck-info">
+        <span class="deck-name">{{ deck.name }}</span>
+        <div class="deck-stats">
+            <span class="badge badge-due" title="待複習卡片">{{ deck.due_count }}</span>
+            <span class="badge badge-new" title="未學總數（不限今日額度）">{{ deck.new_count }}</span>
+        </div>
+    </div>
+    <div class="deck-actions">
+        <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="btn btn-xs btn-outline-primary" aria-label="學習牌組 {{ deck.name }}">
+            <i class="fa-solid fa-graduation-cap"></i> <span class="btn-label">學習</span>
+        </a>
+        <a href="{{ url_for('cards_list', deck_id=deck.id) }}" class="btn btn-xs btn-outline-secondary" title="瀏覽牌組內容" aria-label="瀏覽牌組 {{ deck.name }} 內容">
+            <i class="fa-solid fa-eye"></i> <span class="btn-label">瀏覽</span>
+        </a>
+        <a href="{{ url_for('edit_deck', deck_id=deck.id) }}" class="btn btn-xs btn-icon btn-outline-secondary" title="編輯牌組" aria-label="編輯牌組 {{ deck.name }}">
+            <i class="fa-solid fa-pen"></i>
+        </a>
+        <form action="{{ url_for('delete_deck', deck_id=deck.id) }}" method="POST" class="inline-form" onsubmit="return confirm('{{ deck_delete_confirm }}');">
+            {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id=deck_csrf_id) }}{% endif %}
+            <button type="submit" class="btn btn-xs btn-icon btn-outline-danger" title="刪除牌組" aria-label="刪除牌組 {{ deck.name }}">
+                <i class="fa-solid fa-trash"></i>
+            </button>
+        </form>
+    </div>
+</div>

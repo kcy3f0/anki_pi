@@ -5,9 +5,9 @@
 repos:
   # Ruff: fast Python linter + formatter (replaces black, flake8, isort)
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.6.9
+    rev: v0.17.6
     hooks:
-      - id: ruff
+      - id: ruff-check
         args: [--fix, --exit-non-zero-on-fix]
         types_or: [python, pyi]
       - id: ruff-format
@@ -15,24 +15,24 @@ repos:
 
   # MyPy: static type checking
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: v1.11.2
+    rev: v1.20.2
     hooks:
       - id: mypy
         additional_dependencies: [types-requests]
         types_or: [python, pyi]
-        args: [--ignore-missing-imports]
+        args: [--config-file, pyproject.toml]
 
-  # Bandit: security linter
+  # Bandit: security linter (1.8+ required for Python 3.14 ast compatibility)
   - repo: https://github.com/PyCQA/bandit
-    rev: 1.7.9
+    rev: "1.9.4"
     hooks:
       - id: bandit
-        args: [-s, "B101"]
+        args: [-c, pyproject.toml, -s, B101]
         types_or: [python, pyi]
 
-  # Check for debugging statements
+  # Check for debugging statements and file hygiene
   - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v4.6.0
+    rev: v6.0.0
     hooks:
       - id: end-of-file-fixer
       - id: trailing-whitespace
@@ -41,4 +41,4 @@ repos:
       - id: check-added-large-files
 
 # Configure which files to exclude from hooks
-exclude: ^(\.venv/|backups/|__pycache__/|.*\.db$)
+exclude: ^(\.venv/|venv/|backups/|__pycache__/|\.codegraph/|\.agents/|.*\.db$)

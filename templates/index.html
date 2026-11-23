@@ -9,16 +9,16 @@
         <p>跟隨 FSRS 演算法，持之以恆以達到最佳記憶成效。</p>
     </div>
     <div class="dashboard-actions">
-        <button class="btn btn-primary" onclick="openModal('add-folder-modal')">
+        <button type="button" class="btn btn-primary" data-modal-open="add-folder-modal">
             <i class="fa-solid fa-folder-plus"></i> 新建資料夾
         </button>
-        <button class="btn btn-secondary" onclick="openModal('add-deck-modal')">
+        <button type="button" class="btn btn-secondary" data-modal-open="add-deck-modal">
             <i class="fa-solid fa-plus"></i> 新建牌組
         </button>
-        <button class="btn btn-primary" onclick="openModal('add-card-modal')">
+        <button type="button" class="btn btn-primary" data-modal-open="add-card-modal">
             <i class="fa-solid fa-plus"></i> 新建卡片
         </button>
-        <button class="btn btn-success" onclick="openModal('import-cards-modal')">
+        <button type="button" class="btn btn-success" data-modal-open="import-cards-modal">
             <i class="fa-solid fa-file-import"></i> 貼上內容匯入
         </button>
     </div>
@@ -97,46 +97,43 @@
 </section>
 
 {% if upcoming_exams %}
-<section class="upcoming-exams-section" style="margin-bottom: 32px;">
-    <h2 style="font-family: var(--font-display); font-size: 1.35rem; margin-bottom: 16px; display: flex; align-items: center; gap: 10px;">
-        <i class="fa-solid fa-clock" style="color: var(--danger);"></i> 即將到來的考試與準備進度
+<section class="upcoming-exams-section">
+    <h2 class="section-heading">
+        <i class="fa-solid fa-clock text-danger"></i> 即將到來的考試與準備進度
     </h2>
-    <div class="exams-cards-grid" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(350px, 1fr)); gap: 20px;">
+    <div class="exams-cards-grid">
         {% for exam in upcoming_exams %}
-            <div class="exam-summary-card" style="background: linear-gradient(135deg, var(--bg-secondary), var(--bg-primary)); border: 1px solid var(--border-color); border-radius: var(--radius-md); box-shadow: var(--shadow-md); padding: 20px; transition: transform 0.2s ease, border-color 0.2s ease; position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: space-between;">
-                <!-- Decorative Top Border for premium look -->
-                <div style="position: absolute; top: 0; left: 0; right: 0; height: 4px; background: linear-gradient(90deg, var(--primary), var(--accent));"></div>
-
-                <div class="exam-summary-header" style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 12px; gap: 8px;">
+            <div class="exam-summary-card">
+                <div class="exam-summary-header">
                     <div>
-                        <span class="badge badge-due" style="margin-bottom: 6px;"><i class="fa-solid fa-graduation-cap"></i> 考試</span>
-                        <h3 style="font-family: var(--font-display); font-size: 1.2rem; font-weight: 700; margin-top: 4px;">{{ exam.name }}</h3>
+                        <span class="badge badge-due"><i class="fa-solid fa-graduation-cap"></i> 考試</span>
+                        <h3 class="exam-summary-title">{{ exam.name }}</h3>
                     </div>
-                    <span class="badge" style="background-color: var(--danger-light); color: var(--danger-dark); font-weight: 700; font-size: 0.85rem; padding: 6px 12px;">
+                    <span class="badge exam-countdown-badge">
                         <i class="fa-solid fa-hourglass-half"></i> {{ exam.countdown_str }}
                     </span>
                 </div>
 
-                <div class="exam-summary-body" style="flex: 1; display: flex; flex-direction: column; justify-content: space-between; margin-top: 8px;">
-                    <div style="font-size: 0.9rem; color: var(--text-secondary); display: flex; justify-content: space-between; margin-bottom: 8px;">
+                <div class="exam-summary-body">
+                    <div class="exam-meta-row">
                         <span><i class="fa-regular fa-calendar"></i> {{ exam.date.replace('T', ' ')[:10] }}</span>
                         <span>已背：<strong>{{ exam.learned_cards }}</strong> / {{ exam.total_cards }}</span>
                     </div>
 
-                    <div class="progress-bar-container" style="background-color: var(--border-color); border-radius: 9999px; height: 8px; overflow: hidden; margin-bottom: 16px;">
-                        <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%; background: linear-gradient(90deg, var(--success), #34d399); height: 100%; transition: width 0.3s ease;"></div>
+                    <div class="progress-bar-container">
+                        <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%;"></div>
                     </div>
 
-                    <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; flex-wrap: wrap; gap: 8px;">
-                        <div style="display: flex; flex-wrap: wrap; gap: 4px; max-width: 70%;">
+                    <div class="exam-scope-row">
+                        <div class="exam-scope-badges">
                             {% for folder in exam.folders %}
-                                <span class="badge badge-spell-type" style="font-size: 0.75rem; padding: 2px 6px;"><i class="fa-solid fa-folder"></i> {{ folder.name }}</span>
+                                <span class="badge badge-spell-type"><i class="fa-solid fa-folder"></i> {{ folder.name }}</span>
                             {% endfor %}
                             {% for deck in exam.decks %}
-                                <span class="badge badge-recognize-type" style="font-size: 0.75rem; padding: 2px 6px;"><i class="fa-solid fa-layer-group"></i> {{ deck.name }}</span>
+                                <span class="badge badge-recognize-type"><i class="fa-solid fa-layer-group"></i> {{ deck.name }}</span>
                             {% endfor %}
                         </div>
-                        <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-xs btn-outline-primary" style="padding: 4px 10px; border-radius: 4px; font-weight: 600;">
+                        <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-xs btn-outline-primary">
                             準備 <i class="fa-solid fa-arrow-right"></i>
                         </a>
                     </div>
@@ -171,8 +168,8 @@
                                     <i class="fa-solid fa-play"></i> 學習
                                 </a>
                                 <form action="{{ url_for('delete_folder', folder_id=folder.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除此資料夾嗎？裡面的牌組不會被刪除，但會取消與此資料夾的關聯。');">
-                                    {{ empty_form.csrf_token }}
-                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除資料夾">
+                                    {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='delete-folder-csrf-' ~ folder.id) }}{% endif %}
+                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除資料夾" aria-label="刪除資料夾 {{ folder.name }}">
                                         <i class="fa-solid fa-trash"></i>
                                     </button>
                                 </form>
@@ -184,32 +181,9 @@
                             {% else %}
                                 <div class="decks-list">
                                     {% for deck in folder.decks %}
-                                        <div class="deck-item">
-                                            <div class="deck-info">
-                                                <span class="deck-name">{{ deck.name }}</span>
-                                                <div class="deck-stats">
-                                                    <span class="badge badge-due" title="待複習卡片">{{ deck.due_count }}</span>
-                                                    <span class="badge badge-new" title="未學總數（不限今日額度）">{{ deck.new_count }}</span>
-                                                </div>
-                                            </div>
-                                            <div class="deck-actions">
-                                                <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="btn btn-xs btn-outline-primary">
-                                                    <i class="fa-solid fa-graduation-cap"></i> 學習
-                                                </a>
-                                                <a href="{{ url_for('cards_list', deck_id=deck.id) }}" class="btn btn-xs btn-outline-secondary" title="瀏覽牌組內容">
-                                                    <i class="fa-solid fa-eye"></i> 瀏覽
-                                                </a>
-                                                <a href="{{ url_for('edit_deck', deck_id=deck.id) }}" class="btn btn-xs btn-icon btn-outline-secondary" title="編輯牌組">
-                                                    <i class="fa-solid fa-pen"></i>
-                                                </a>
-                                                <form action="{{ url_for('delete_deck', deck_id=deck.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除此牌組嗎？牌組內的卡片將不會被關聯，卡片資料仍存在於卡片庫中。');">
-                                                    {{ empty_form.csrf_token }}
-                                                    <button type="submit" class="btn btn-xs btn-icon btn-outline-danger" title="刪除牌組">
-                                                        <i class="fa-solid fa-trash"></i>
-                                                    </button>
-                                                </form>
-                                            </div>
-                                        </div>
+                                        {% with deck_csrf_id='delete-folder-deck-csrf-' ~ folder.id ~ '-' ~ deck.id, deck_delete_confirm='確定要刪除此牌組嗎？牌組內的卡片將不會被關聯，卡片資料仍存在於卡片庫中。' %}
+                                            {% include '_deck_item.html' %}
+                                        {% endwith %}
                                     {% endfor %}
                                 </div>
                             {% endif %}
@@ -232,32 +206,9 @@
             <div class="unassigned-container">
                 <div class="decks-list">
                     {% for deck in unassigned_decks %}
-                        <div class="deck-item">
-                            <div class="deck-info">
-                                <span class="deck-name">{{ deck.name }}</span>
-                                <div class="deck-stats">
-                                    <span class="badge badge-due" title="待複習卡片">{{ deck.due_count }}</span>
-                                    <span class="badge badge-new" title="未學總數（不限今日額度）">{{ deck.new_count }}</span>
-                                </div>
-                            </div>
-                            <div class="deck-actions">
-                                <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="btn btn-xs btn-outline-primary">
-                                    <i class="fa-solid fa-graduation-cap"></i> 學習
-                                </a>
-                                <a href="{{ url_for('cards_list', deck_id=deck.id) }}" class="btn btn-xs btn-outline-secondary" title="瀏覽牌組內容">
-                                    <i class="fa-solid fa-eye"></i> 瀏覽
-                                </a>
-                                <a href="{{ url_for('edit_deck', deck_id=deck.id) }}" class="btn btn-xs btn-icon btn-outline-secondary" title="編輯牌組">
-                                    <i class="fa-solid fa-pen"></i>
-                                </a>
-                                <form action="{{ url_for('delete_deck', deck_id=deck.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除此牌組嗎？');">
-                                    {{ empty_form.csrf_token }}
-                                    <button type="submit" class="btn btn-xs btn-icon btn-outline-danger" title="刪除牌組">
-                                        <i class="fa-solid fa-trash"></i>
-                                    </button>
-                                </form>
-                            </div>
-                        </div>
+                        {% with deck_csrf_id='delete-unassigned-deck-csrf-' ~ deck.id, deck_delete_confirm='確定要刪除此牌組嗎？' %}
+                            {% include '_deck_item.html' %}
+                        {% endwith %}
                     {% endfor %}
                 </div>
             </div>
@@ -266,22 +217,24 @@
 </div>
 
 <!-- Modal: Add Folder -->
-<div id="add-folder-modal" class="modal">
+{% set folder_modal_open = folder_form.errors|length > 0 %}
+<div id="add-folder-modal" class="modal{% if folder_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-folder-modal-title" aria-hidden="{{ 'false' if folder_modal_open else 'true' }}">
     <div class="modal-content">
         <div class="modal-header">
-            <h3><i class="fa-solid fa-folder-plus"></i> 新建資料夾</h3>
-            <span class="close-btn" onclick="closeModal('add-folder-modal')">&times;</span>
+            <h3 id="add-folder-modal-title"><i class="fa-solid fa-folder-plus"></i> 新建資料夾</h3>
+            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-folder-modal">&times;</button>
         </div>
         <form action="{{ url_for('add_folder') }}" method="POST">
             <div class="modal-body">
-                {{ folder_form.csrf_token }}
+                {% if folder_form.csrf_token is defined %}{{ folder_form.csrf_token(id='add-folder-csrf') }}{% endif %}
                 <div class="form-group">
-                    <label for="{{ folder_form.name.id }}">{{ folder_form.name.label }}</label>
-                    {{ folder_form.name(class="form-control", placeholder="例如: 必勝單字, 職場英文...") }}
+                    <label for="add-folder-name">{{ folder_form.name.label.text }}</label>
+                    {{ folder_form.name(class="form-control", id="add-folder-name", placeholder="例如: 必勝單字, 職場英文...") }}
+                    {% for error in folder_form.name.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('add-folder-modal')">取消</button>
+                <button type="button" class="btn btn-secondary" data-modal-close="add-folder-modal">取消</button>
                 <button type="submit" class="btn btn-primary">儲存</button>
             </div>
         </form>
@@ -289,34 +242,37 @@
 </div>
 
 <!-- Modal: Add Deck -->
-<div id="add-deck-modal" class="modal">
+{% set deck_modal_open = deck_form.errors|length > 0 %}
+<div id="add-deck-modal" class="modal{% if deck_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-deck-modal-title" aria-hidden="{{ 'false' if deck_modal_open else 'true' }}">
     <div class="modal-content">
         <div class="modal-header">
-            <h3><i class="fa-solid fa-plus"></i> 新建牌組</h3>
-            <span class="close-btn" onclick="closeModal('add-deck-modal')">&times;</span>
+            <h3 id="add-deck-modal-title"><i class="fa-solid fa-plus"></i> 新建牌組</h3>
+            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-deck-modal">&times;</button>
         </div>
         <form action="{{ url_for('add_deck') }}" method="POST">
             <div class="modal-body">
-                {{ deck_form.csrf_token }}
+                {% if deck_form.csrf_token is defined %}{{ deck_form.csrf_token(id='add-deck-csrf') }}{% endif %}
                 <div class="form-group">
-                    <label for="{{ deck_form.name.id }}">{{ deck_form.name.label }}</label>
-                    {{ deck_form.name(class="form-control", placeholder="例如: 必考多益 U1, 職場常用 50 字...") }}
+                    <label for="add-deck-name">{{ deck_form.name.label.text }}</label>
+                    {{ deck_form.name(class="form-control", id="add-deck-name", placeholder="例如: 必考多益 U1, 職場常用 50 字...") }}
+                    {% for error in deck_form.name.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                 </div>
                 <div class="form-group">
-                    <label>{{ deck_form.folders.label }}</label>
+                    <label>{{ deck_form.folders.label.text }}</label>
                     <div class="checkbox-list">
                         {% for value, label in deck_form.folders.choices %}
                             <label class="checkbox-label">
-                                <input type="checkbox" name="folders" value="{{ value }}"> {{ label }}
+                                <input type="checkbox" name="folders" value="{{ value }}" {% if value in (deck_form.folders.data or []) %}checked{% endif %}> {{ label }}
                             </label>
                         {% else %}
                             <p class="text-muted">請先建立資料夾以將牌組歸類。</p>
                         {% endfor %}
                     </div>
+                    {% for error in deck_form.folders.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                 </div>
             </div>
             <div class="modal-footer">
-                <button type="button" class="btn btn-secondary" onclick="closeModal('add-deck-modal')">取消</button>
+                <button type="button" class="btn btn-secondary" data-modal-close="add-deck-modal">取消</button>
                 <button type="submit" class="btn btn-primary">儲存</button>
             </div>
         </form>
@@ -324,21 +280,4 @@
 </div>
 
 {% include '_card_modals.html' %}
-{% endblock %}
-
-{% block scripts %}
-<script>
-    function openModal(id) {
-        document.getElementById(id).classList.add('show');
-    }
-    function closeModal(id) {
-        document.getElementById(id).classList.remove('show');
-    }
-    // Close modal if user clicks outside
-    window.onclick = function(event) {
-        if (event.target.classList.contains('modal')) {
-            event.target.classList.remove('show');
-        }
-    }
-</script>
 {% endblock %}

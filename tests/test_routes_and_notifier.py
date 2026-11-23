@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import atexit
+import html
 import os
+import queue
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 import requests
 from fsrs import Scheduler
@@ -145,20 +149,61 @@ class FolderDeckCardRoutesTests(unittest.TestCase):
         self.assertIn("alpha-word", body)
         self.assertNotIn("beta-word", body)
 
-        get_edit = self.client.get(f"/cards/edit/{card_a}")
+        get_edit = self.client.get(
+            f"/cards/edit/{card_a}?deck_id={deck_a}&search=alpha&page=2"
+        )
         self.assertEqual(get_edit.status_code, 200)
-        self.assertIn("alpha-word", get_edit.get_data(as_text=True))
+        edit_html = html.unescape(get_edit.get_data(as_text=True))
+        self.assertIn("alpha-word", edit_html)
+        self.assertIn(f'action="/cards/edit/{card_a}?', edit_html)
+        self.assertIn(f"deck_id={deck_a}", edit_html)
+        self.assertIn("search=alpha", edit_html)
+        self.assertIn("page=2", edit_html)
 
         post_edit = self.client.post(
-            f"/cards/edit/{card_a}",
+            f"/cards/edit/{card_a}?deck_id={deck_a}&search=alpha&page=2",
             data={
                 "front": "alpha-updated",
                 "back": "更新釋義",
                 "card_type": "spell",
                 "decks": [str(deck_a), str(deck_b)],
             },
+            headers={
+                "Referer": (
+                    f"http://localhost/cards/edit/{card_a}"
+                    f"?deck_id={deck_a}&search=alpha&page=2"
+                )
+            },
         )
         self.assertEqual(post_edit.status_code, 302)
+        redirect_parsed = urlparse(post_edit.location)
+        self.assertEqual(redirect_parsed.path, "/cards")
+        redirect_qs = parse_qs(redirect_parsed.query)
+        self.assertEqual(redirect_qs.get("deck_id"), [str(deck_a)])
+        self.assertEqual(redirect_qs.get("search"), ["alpha"])
+        self.assertEqual(redirect_qs.get("page"), ["2"])
+
+        post_edit_form_filters = self.client.post(
+            f"/cards/edit/{card_a}",
+            data={
+                "front": "alpha-updated",
+                "back": "更新釋義",
+                "card_type": "spell",
+                "decks": [str(deck_a), str(deck_b)],
+                "deck_id": str(deck_b),
+                "search": "updated",
+                "page": "3",
+            },
+            headers={"Referer": f"http://localhost/cards/edit/{card_a}"},
+        )
+        self.assertEqual(post_edit_form_filters.status_code, 302)
+        form_redirect_parsed = urlparse(post_edit_form_filters.location)
+        self.assertEqual(form_redirect_parsed.path, "/cards")
+        form_redirect_qs = parse_qs(form_redirect_parsed.query)
+        self.assertEqual(form_redirect_qs.get("deck_id"), [str(deck_b)])
+        self.assertEqual(form_redirect_qs.get("search"), ["updated"])
+        self.assertEqual(form_redirect_qs.get("page"), ["3"])
+
         updated = db.get_card_by_id(card_a)
         assert updated is not None
         self.assertEqual(updated["front"], "alpha-updated")
@@ -378,17 +423,22 @@ class DiscordNotifierTests(unittest.TestCase):
             official.webhook_url, "https://discord.com/api/webhooks/123/abc"
         )
 
+    @staticmethod
+    def _wait_queue_drained(q: queue.Queue[str], timeout: float = 5.0) -> None:
+        done = threading.Event()
+
+        def _join() -> None:
+            q.join()
+            done.set()
+
+        waiter = threading.Thread(target=_join, daemon=True)
+        waiter.start()
+        if not done.wait(timeout=timeout):
+            raise TimeoutError("Timed out waiting for DiscordNotifier queue to drain")
+
     def test_format_and_notify_all_event_types_and_errors(self) -> None:
         notifier = DiscordNotifier("https://discord.com/api/webhooks/123/abc")
         now = datetime(2026, 11, 23, 12, 0, tzinfo=timezone.utc)
-
-        class ImmediateThread:
-            def __init__(self, target, daemon=True):
-                self._target = target
-                self.daemon = daemon
-
-            def start(self) -> None:
-                self._target()
 
         events = [
             CardReviewedEvent(
@@ -406,31 +456,38 @@ class DiscordNotifierTests(unittest.TestCase):
             ExamsImportedEvent(count=2),
         ]
 
-        with (
-            patch("notifiers.discord_notifier.threading.Thread", ImmediateThread),
-            patch("notifiers.discord_notifier.requests.post") as mock_post,
-        ):
+        with patch("notifiers.discord_notifier.requests.post") as mock_post:
             for event in events:
                 notifier.notify(event)
+            self._wait_queue_drained(notifier._queue)
             self.assertEqual(mock_post.call_count, len(events))
             sent_contents = [
                 call.kwargs["json"]["content"] for call in mock_post.call_args_list
             ]
             self.assertIn("resilient", sent_contents[0])
+            self.assertIn("2026/11/23 20:00", sent_contents[0])
             self.assertIn("重置", sent_contents[1])
             self.assertIn("清空", sent_contents[2])
             self.assertIn("4", sent_contents[3])
             self.assertIn("Midterm", sent_contents[4])
+            self.assertIn("2026/11/23", sent_contents[4])
             self.assertIn("Old Exam", sent_contents[5])
             self.assertIn("2", sent_contents[6])
 
         with (
-            patch("notifiers.discord_notifier.threading.Thread", ImmediateThread),
             patch(
                 "notifiers.discord_notifier.requests.post",
                 side_effect=requests.RequestException("network down"),
             ),
             self.assertLogs("notifiers.discord_notifier", level="ERROR"),
+        ):
+            notifier.notify(ProgressResetEvent())
+            self._wait_queue_drained(notifier._queue)
+
+        with (
+            patch.object(notifier, "_ensure_worker"),
+            patch.object(notifier._queue, "put_nowait", side_effect=queue.Full),
+            self.assertLogs("notifiers.discord_notifier", level="WARNING"),
         ):
             notifier.notify(ProgressResetEvent())
 

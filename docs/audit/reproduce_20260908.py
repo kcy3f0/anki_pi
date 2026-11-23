@@ -43,9 +43,10 @@ class Audit(unittest.TestCase):
         for i in range(12):
             self.card(str(i))
         early = self.now + timedelta(days=3)
-        with patch(
-            "schedulers.exam_scheduler.random.shuffle", lambda values: None
-        ), patch("schedulers.exam_scheduler.random.randint", return_value=0):
+        with (
+            patch("schedulers.exam_scheduler.random.shuffle", lambda values: None),
+            patch("schedulers.exam_scheduler.random.randint", return_value=0),
+        ):
             db.create_exam("early", early.isoformat(), [self.deck])
             db.create_exam(
                 "late", (self.now + timedelta(days=30)).isoformat(), [self.deck]

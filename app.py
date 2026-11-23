@@ -225,9 +225,9 @@ def _cards_list_redirect_url():
             return ref
 
     params = {}
-    search = request.args.get("search")
-    page = request.args.get("page", type=int)
-    deck_id = request.args.get("deck_id", type=int)
+    search = request.values.get("search")
+    page = request.values.get("page", type=int)
+    deck_id = request.values.get("deck_id", type=int)
     if search:
         params["search"] = search
     if page and page > 1:

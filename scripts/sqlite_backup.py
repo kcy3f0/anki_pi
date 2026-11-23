@@ -24,9 +24,12 @@ def backup_database(source: Path, destination: Path, timeout: float = 10.0) -> N
         if status != sqlite3.SQLITE_DONE and time.monotonic() > deadline:
             raise TimeoutError("SQLite backup timed out; close other writers and retry")
 
-    with closing(
-        sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=timeout)
-    ) as src, closing(sqlite3.connect(destination, timeout=timeout)) as dst:
+    with (
+        closing(
+            sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=timeout)
+        ) as src,
+        closing(sqlite3.connect(destination, timeout=timeout)) as dst,
+    ):
         with dst:
             src.backup(dst, pages=256, progress=progress, sleep=0.05)
             result = dst.execute("PRAGMA integrity_check").fetchone()

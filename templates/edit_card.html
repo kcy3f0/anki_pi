@@ -3,14 +3,17 @@
 {% block title %}編輯記憶卡 - {{ card.front }}{% endblock %}
 
 {% block content %}
-{% set back_url = url_for('cards_list', deck_id=request.args.get('deck_id') or none, search=request.args.get('search') or none, page=request.args.get('page') or none) %}
+{% set filter_deck_id = request.values.get('deck_id') or none %}
+{% set filter_search = request.values.get('search') or none %}
+{% set filter_page = request.values.get('page') or none %}
+{% set back_url = url_for('cards_list', deck_id=filter_deck_id, search=filter_search, page=filter_page) %}
 <div class="form-container-card">
     <div class="form-header">
         <h2><i class="fa-solid fa-pen-to-square"></i> 編輯記憶卡</h2>
         <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm"><i class="fa-solid fa-arrow-left"></i> 返回卡片管理</a>
     </div>
 
-    <form action="{{ url_for('edit_card', card_id=card.id) }}" method="POST">
+    <form action="{{ url_for('edit_card', card_id=card.id, deck_id=filter_deck_id, search=filter_search, page=filter_page) }}" method="POST">
         {{ form.csrf_token }}
         {% if form.errors %}
         <div class="text-danger mb-3" role="alert">

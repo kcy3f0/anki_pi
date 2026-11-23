@@ -3,16 +3,17 @@
 {% block title %}編輯記憶卡 - {{ card.front }}{% endblock %}
 
 {% block content %}
+{% set back_url = url_for('cards_list', deck_id=request.args.get('deck_id') or none, search=request.args.get('search') or none, page=request.args.get('page') or none) %}
 <div class="form-container-card">
     <div class="form-header">
         <h2><i class="fa-solid fa-pen-to-square"></i> 編輯記憶卡</h2>
-        <a href="{{ url_for('cards_list') }}" class="btn btn-outline-secondary btn-sm"><i class="fa-solid fa-arrow-left"></i> 返回卡片管理</a>
+        <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm"><i class="fa-solid fa-arrow-left"></i> 返回卡片管理</a>
     </div>
 
     <form action="{{ url_for('edit_card', card_id=card.id) }}" method="POST">
         {{ form.csrf_token }}
         {% if form.errors %}
-        <div class="text-danger" role="alert">
+        <div class="text-danger mb-3" role="alert">
             {% for field, errors in form.errors.items() %}
                 {% for error in errors %}<p>{{ error }}</p>{% endfor %}
             {% endfor %}
@@ -20,17 +21,17 @@
         {% endif %}
 
         <div class="form-group">
-            <label for="{{ form.front.id }}">{{ form.front.label }}</label>
+            <label for="{{ form.front.id }}">{{ form.front.label.text }}</label>
             {{ form.front(class="form-control") }}
         </div>
 
         <div class="form-group">
-            <label for="{{ form.back.id }}">{{ form.back.label }}</label>
+            <label for="{{ form.back.id }}">{{ form.back.label.text }}</label>
             {{ form.back(class="form-control", rows="5") }}
         </div>
 
         <div class="form-group">
-            <label for="{{ form.card_type.id }}">{{ form.card_type.label }}</label>
+            <label for="{{ form.card_type.id }}">{{ form.card_type.label.text }}</label>
             {{ form.card_type(class="form-control") }}
             <p class="form-help-text">
                 <strong>只要認得 (recognize):</strong> 只顯示正面（英文），回答中文。<br>
@@ -39,11 +40,11 @@
         </div>
 
         <div class="form-group">
-            <label>{{ form.decks.label }}</label>
+            <label>{{ form.decks.label.text }}</label>
             <div class="checkbox-list">
                 {% for value, label in form.decks.choices %}
                     <label class="checkbox-label">
-                        <input type="checkbox" name="decks" value="{{ value }}" {% if value in form.decks.data %}checked{% endif %}> {{ label }}
+                        <input type="checkbox" name="decks" value="{{ value }}" {% if value in (form.decks.data or []) %}checked{% endif %}> {{ label }}
                     </label>
                 {% else %}
                     <p class="text-danger">必須先建立至少一個牌組，卡片才能被關聯並學習！</p>
@@ -52,7 +53,7 @@
         </div>
 
         <div class="form-actions">
-            <a href="{{ url_for('cards_list') }}" class="btn btn-secondary">取消</a>
+            <a href="{{ back_url }}" class="btn btn-secondary">取消</a>
             <button type="submit" class="btn btn-primary"><i class="fa-solid fa-save"></i> 儲存修改</button>
         </div>
     </form>

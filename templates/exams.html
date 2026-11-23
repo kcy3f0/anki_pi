@@ -17,7 +17,7 @@
 
         {% if not exams %}
             <div class="empty-state">
-                <i class="fa-regular fa-calendar-times" style="font-size: 3rem; color: var(--text-secondary); margin-bottom: 12px; display: block;"></i>
+                <i class="fa-regular fa-calendar-times empty-state-icon"></i>
                 <p>目前沒有設定任何考試日程。請使用右側表單新增或匯入。</p>
             </div>
         {% else %}
@@ -31,51 +31,51 @@
                             </div>
                             <div class="folder-actions-wrapper">
                                 <form action="{{ url_for('delete_exam', exam_id=exam.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除這個考試行程嗎？此操作不會刪除單字，但單字排程將回復 FSRS 標準設定。');">
-                                    {{ empty_form.csrf_token }}
-                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除考試">
+                                    {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='delete-exam-csrf-' ~ exam.id) }}{% endif %}
+                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除考試" aria-label="刪除考試 {{ exam.name }}">
                                         <i class="fa-solid fa-trash"></i>
                                     </button>
                                 </form>
                             </div>
                         </div>
-                        <div class="folder-decks" style="padding: 20px;">
-                            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
-                                <div>
+                        <div class="folder-decks exam-card-body">
+                            <div class="exam-meta-row">
+                                <div class="exam-scope-badges">
                                     <span class="badge {% if exam.is_expired %}badge-no-deck{% else %}badge-due{% endif %}">
                                         <i class="fa-solid fa-clock"></i> {{ exam.countdown_str }}
                                     </span>
-                                    <span class="badge badge-deck-name" style="margin-left: 6px;">
+                                    <span class="badge badge-deck-name">
                                         <i class="fa-regular fa-calendar"></i> {{ exam.display_date }}
                                     </span>
                                 </div>
-                                <div style="font-size: 0.9rem; color: var(--text-secondary);">
+                                <div>
                                     準備進度：<strong>{{ exam.learned_cards }}</strong> / {{ exam.total_cards }} 單字 ({{ exam.progress_percent }}%)
                                 </div>
                             </div>
 
                             <!-- Progress Bar -->
-                            <div class="progress-bar-container" style="background-color: var(--bg-primary); border-radius: 9999px; height: 8px; overflow: hidden; margin-bottom: 16px;">
-                                <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%; background-color: var(--success); height: 100%; transition: width 0.3s ease;"></div>
+                            <div class="progress-bar-container">
+                                <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%;"></div>
                             </div>
 
                             {% if not exam.is_expired %}
-                            <div style="margin-bottom: 16px;">
-                                <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-primary btn-block" style="display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none;">
+                            <div class="mb-4">
+                                <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-primary btn-block">
                                     <i class="fa-solid fa-graduation-cap"></i> 開始準備此考試的所有牌組
                                 </a>
                             </div>
                             {% endif %}
 
-                            <div style="margin-top: 8px;">
-                                <span style="font-size: 0.85rem; color: var(--text-secondary); display: block; margin-bottom: 4px;">關聯範圍：</span>
-                                <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+                            <div class="exam-scope-block">
+                                <span class="exam-scope-label">關聯範圍：</span>
+                                <div class="exam-scope-badges">
                                     {% for folder in exam.folders %}
-                                        <a href="{{ url_for('study_folder', folder_id=folder.id) }}" class="badge badge-spell-type" style="text-decoration: none;" title="點擊準備此資料夾">
+                                        <a href="{{ url_for('study_folder', folder_id=folder.id) }}" class="badge badge-spell-type" title="點擊準備此資料夾">
                                             <i class="fa-solid fa-folder"></i> {{ folder.name }}
                                         </a>
                                     {% endfor %}
                                     {% for deck in exam.decks %}
-                                        <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="badge badge-recognize-type" style="text-decoration: none;" title="點擊準備此牌組">
+                                        <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="badge badge-recognize-type" title="點擊準備此牌組">
                                             <i class="fa-solid fa-layer-group"></i> {{ deck.name }}
                                         </a>
                                     {% endfor %}
@@ -89,71 +89,77 @@
     </section>
 
     <!-- Right Section: Management Forms -->
+    {% set import_tab_active = import_form.errors|length > 0 %}
     <section class="dashboard-section unassigned-section">
         <h2><i class="fa-solid fa-gear"></i> 管理與新增</h2>
 
-        <div class="form-container-card" style="max-width: 100%; padding: 24px;">
+        <div class="form-container-card tabs-card">
             <!-- Tabs Navigation -->
-            <div class="tabs-nav" style="display: flex; border-bottom: 1px solid var(--border-color); margin-bottom: 20px; gap: 16px;">
-                <button class="tab-btn active" onclick="switchTab(event, 'manual-tab')" style="background: none; border: none; border-bottom: 2px solid var(--primary); padding: 8px 12px; font-weight: 600; cursor: pointer; color: var(--primary);">
+            <div class="tabs-nav" role="tablist" aria-label="新增考試方式">
+                <button type="button" id="tab-btn-manual" class="tab-btn{% if not import_tab_active %} active{% endif %}" role="tab" aria-selected="{{ 'false' if import_tab_active else 'true' }}" aria-controls="manual-tab" tabindex="{{ '-1' if import_tab_active else '0' }}">
                     手動新增
                 </button>
-                <button class="tab-btn" onclick="switchTab(event, 'import-tab')" style="background: none; border: none; border-bottom: 2px solid transparent; padding: 8px 12px; font-weight: 500; cursor: pointer; color: var(--text-secondary);">
+                <button type="button" id="tab-btn-import" class="tab-btn{% if import_tab_active %} active{% endif %}" role="tab" aria-selected="{{ 'true' if import_tab_active else 'false' }}" aria-controls="import-tab" tabindex="{{ '0' if import_tab_active else '-1' }}">
                     批次匯入
                 </button>
             </div>
 
             <!-- Tab 1: Manual Form -->
-            <div id="manual-tab" class="tab-content active-content">
+            <div id="manual-tab" class="tab-content{% if not import_tab_active %} active-content{% endif %}" role="tabpanel" aria-labelledby="tab-btn-manual"{% if import_tab_active %} hidden{% endif %}>
                 <form action="{{ url_for('add_exam') }}" method="POST">
-                    {{ form.csrf_token }}
+                    {% if form.csrf_token is defined %}{{ form.csrf_token(id='add-exam-csrf') }}{% endif %}
                     <div class="form-group">
-                        <label for="{{ form.name.id }}">{{ form.name.label }}</label>
+                        <label for="{{ form.name.id }}">{{ form.name.label.text }}</label>
                         {{ form.name(class="form-control", placeholder="例如: 英文期中考, 多益檢定...") }}
+                        {% for error in form.name.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
-                        <label for="{{ form.date.id }}">{{ form.date.label }}</label>
-                        <input type="date" name="date" id="date" class="form-control" required>
+                        <label for="{{ form.date.id }}">{{ form.date.label.text }}</label>
+                        <input type="date" name="date" id="{{ form.date.id }}" class="form-control" value="{{ form.date.data.strftime('%Y-%m-%d') if form.date.data else '' }}" required>
                         <div class="form-help-text">請設定您的考試日期，時間將一律設在該天的凌晨 00:00。</div>
+                        {% for error in form.date.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
                         <label>關聯牌組（可多選）</label>
                         <div class="checkbox-list">
                             {% for value, label in form.decks.choices %}
                                 <label class="checkbox-label">
-                                    <input type="checkbox" name="decks" value="{{ value }}"> {{ label }}
+                                    <input type="checkbox" name="decks" value="{{ value }}" {% if value in (form.decks.data or []) %}checked{% endif %}> {{ label }}
                                 </label>
                             {% else %}
-                                <p class="text-muted" style="font-size: 0.85rem;">無牌組可選擇。</p>
+                                <p class="text-muted text-sm">無牌組可選擇。</p>
                             {% endfor %}
                         </div>
+                        {% for error in form.decks.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
                         <label>關聯資料夾（可多選）</label>
                         <div class="checkbox-list">
                             {% for value, label in form.folders.choices %}
                                 <label class="checkbox-label">
-                                    <input type="checkbox" name="folders" value="{{ value }}"> {{ label }}
+                                    <input type="checkbox" name="folders" value="{{ value }}" {% if value in (form.folders.data or []) %}checked{% endif %}> {{ label }}
                                 </label>
                             {% else %}
-                                <p class="text-muted" style="font-size: 0.85rem;">無資料夾可選擇。</p>
+                                <p class="text-muted text-sm">無資料夾可選擇。</p>
                             {% endfor %}
                         </div>
                         <div class="form-help-text">選擇資料夾會自動將該資料夾下的所有牌組納入考試範圍。</div>
+                        {% for error in form.folders.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                     </div>
-                    <button type="submit" class="btn btn-primary btn-block" style="margin-top: 16px;">
+                    <button type="submit" class="btn btn-primary btn-block mt-4">
                         <i class="fa-solid fa-circle-check"></i> 建立考試並分配單字
                     </button>
                 </form>
             </div>
 
             <!-- Tab 2: Import Form -->
-            <div id="import-tab" class="tab-content" style="display: none;">
+            <div id="import-tab" class="tab-content{% if import_tab_active %} active-content{% endif %}" role="tabpanel" aria-labelledby="tab-btn-import"{% if not import_tab_active %} hidden{% endif %}>
                 <form action="{{ url_for('import_exams') }}" method="POST">
-                    {{ import_form.csrf_token }}
+                    {% if import_form.csrf_token is defined %}{{ import_form.csrf_token(id='import-exams-csrf') }}{% endif %}
                     <div class="form-group">
-                        <label for="{{ import_form.csv_text.id }}">{{ import_form.csv_text.label }}</label>
+                        <label for="{{ import_form.csv_text.id }}">{{ import_form.csv_text.label.text }}</label>
                         {{ import_form.csv_text(class="form-control", rows="8", placeholder="考試名稱, 考試日期(YYYY-MM-DD), 類型(deck/folder), 牌組或資料夾名稱") }}
+                        {% for error in import_form.csv_text.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
                         <div class="form-help-text">
                             <strong>CSV 格式說明：</strong><br>
                             每一行代表一筆考試日程，格式為：<br>
@@ -163,7 +169,7 @@
                             <code>多益聽力模擬, 2026-06-05, folder, TOEIC 資料夾</code>
                         </div>
                     </div>
-                    <button type="submit" class="btn btn-primary btn-block" style="margin-top: 16px;">
+                    <button type="submit" class="btn btn-primary btn-block mt-4">
                         <i class="fa-solid fa-file-import"></i> 批次匯入並分配單字
                     </button>
                 </form>
@@ -171,29 +177,4 @@
         </div>
     </section>
 </div>
-{% endblock %}
-
-{% block scripts %}
-<script>
-    function switchTab(event, tabId) {
-        // Hide all tab contents
-        document.querySelectorAll('.tab-content').forEach(function(content) {
-            content.style.display = 'none';
-        });
-        // Show current tab content
-        document.getElementById(tabId).style.display = 'block';
-
-        // Remove active class from all buttons
-        document.querySelectorAll('.tab-btn').forEach(function(btn) {
-            btn.style.borderBottomColor = 'transparent';
-            btn.style.color = 'var(--text-secondary)';
-            btn.style.fontWeight = '500';
-        });
-
-        // Add active class to current button
-        event.currentTarget.style.borderBottomColor = 'var(--primary)';
-        event.currentTarget.style.color = 'var(--primary)';
-        event.currentTarget.style.fontWeight = '600';
-    }
-</script>
 {% endblock %}

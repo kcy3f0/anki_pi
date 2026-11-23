@@ -15,7 +15,7 @@
         }
     </script>
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
     <header class="app-header">
         <div class="header-container">
             <a href="{{ url_for('index') }}" class="app-logo">
@@ -37,7 +37,7 @@
                 </a>
             </nav>
             <div class="header-actions">
-                <button id="theme-toggle" class="theme-btn" title="切換主題">
+                <button type="button" id="theme-toggle" class="theme-btn" title="切換主題" aria-label="切換深淺主題" aria-pressed="false">
                     <i class="fa-solid fa-moon"></i>
                 </button>
             </div>
@@ -49,7 +49,7 @@
             {% if messages %}
                 <div class="flash-container">
                     {% for category, message in messages %}
-                        <div class="flash-message flash-{{ category }}">
+                        <div class="flash-message flash-{{ category }}" role="alert">
                             <div class="flash-icon">
                                 {% if category == 'success' %}
                                     <i class="fa-solid fa-circle-check"></i>
@@ -62,7 +62,7 @@
                                 {% endif %}
                             </div>
                             <div class="flash-text">{{ message }}</div>
-                            <button class="flash-close" onclick="this.parentElement.remove()">&times;</button>
+                            <button type="button" class="flash-close" aria-label="關閉通知">&times;</button>
                         </div>
                     {% endfor %}
                 </div>

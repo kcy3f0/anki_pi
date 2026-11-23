@@ -16,12 +16,22 @@ class MultiCheckboxField(SelectMultipleField):
 
 class FolderForm(FlaskForm):
     name = StringField(
-        "資料夾名稱", validators=[DataRequired(message="請輸入資料夾名稱")]
+        "資料夾名稱",
+        validators=[
+            DataRequired(message="請輸入資料夾名稱"),
+            Length(max=500, message="資料夾名稱最多 500 個字元"),
+        ],
     )
 
 
 class DeckForm(FlaskForm):
-    name = StringField("牌組名稱", validators=[DataRequired(message="請輸入牌組名稱")])
+    name = StringField(
+        "牌組名稱",
+        validators=[
+            DataRequired(message="請輸入牌組名稱"),
+            Length(max=500, message="牌組名稱最多 500 個字元"),
+        ],
+    )
     folders = MultiCheckboxField("所屬資料夾", coerce=int)
 
 
@@ -75,7 +85,13 @@ class ImportForm(FlaskForm):
 
 
 class ExamForm(FlaskForm):
-    name = StringField("考試名稱", validators=[DataRequired(message="請輸入考試名稱")])
+    name = StringField(
+        "考試名稱",
+        validators=[
+            DataRequired(message="請輸入考試名稱"),
+            Length(max=500, message="考試名稱最多 500 個字元"),
+        ],
+    )
     date = StringField(
         "考試日期與時間", validators=[DataRequired(message="請選擇考試日期與時間")]
     )

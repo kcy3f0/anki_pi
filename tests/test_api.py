@@ -247,6 +247,73 @@ class ReportApiTests(unittest.TestCase):
         finally:
             app.config["WTF_CSRF_ENABLED"] = False
 
+    def test_study_api_cards_rejects_missing_or_invalid_scoped_id(self):
+        for url in ("/study/api/cards?type=deck", "/study/api/cards?type=folder&id=0"):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 400)
+
+    def test_review_api_rejects_request_id_conflict_across_cards(self):
+        c1, _ = db.add_card("req-c1", "b1", "recognize", [self.deck])
+        c2, _ = db.add_card("req-c2", "b2", "recognize", [self.deck])
+        r1 = self.client.post(
+            "/study/api/review",
+            json={"card_id": c1, "rating": 3, "request_id": "shared-req-id"},
+        )
+        self.assertEqual(r1.status_code, 200)
+        r2 = self.client.post(
+            "/study/api/review",
+            json={"card_id": c2, "rating": 3, "request_id": "shared-req-id"},
+        )
+        self.assertEqual(r2.status_code, 409)
+
+    def test_edit_card_duplicate_front_returns_error_without_500(self):
+        db.add_card("dup-front", "b1", "recognize", [self.deck])
+        c2, _ = db.add_card("other-front", "b2", "recognize", [self.deck])
+        response = self.client.post(
+            f"/cards/edit/{c2}",
+            data={
+                "front": "dup-front",
+                "back": "b2",
+                "card_type": "recognize",
+                "decks": str(self.deck),
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("已存在於其他卡片中", response.get_data(as_text=True))
+        self.assertEqual(db.get_card_by_id(c2)["front"], "other-front")
+
+    def test_delete_card_preserves_filter_query_on_redirect(self):
+        c1, _ = db.add_card("del-filter", "b1", "recognize", [self.deck])
+        response = self.client.post(
+            f"/cards/delete/{c1}",
+            headers={"Referer": f"http://localhost/cards?deck_id={self.deck}&page=2"},
+        )
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(f"deck_id={self.deck}", response.location)
+        self.assertIn("page=2", response.location)
+
+    def test_update_weights_rejects_nan_and_clears_stale_weights(self):
+        nan_weights = ",".join(["nan"] + ["1.0"] * 20)
+        resp = self.client.post(
+            "/settings/update-weights",
+            data={"fsrs_weights": nan_weights},
+            follow_redirects=True,
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("參數無效", resp.get_data(as_text=True))
+        self.assertIsNone(db.get_setting("fsrs_weights"))
+
+    def test_export_revlog_streams_valid_csv(self):
+        c1, _ = db.add_card("export-word", "b1", "recognize", [self.deck])
+        db.submit_card_review(c1, 3, "export-req-1")
+        resp = self.client.get("/settings/export-revlog")
+        self.assertEqual(resp.status_code, 200)
+        text = resp.get_data(as_text=True)
+        self.assertIn(
+            "card_id,review_time,review_rating,review_state,review_duration", text
+        )
+        self.assertIn(f"{c1},", text)
+
 
 if __name__ == "__main__":
     unittest.main()

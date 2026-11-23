@@ -15,25 +15,45 @@ class FolderDeckRepoImpl:
         now_str = self.time.format_iso(now)
         day_cutoff_str = self.time.format_iso(self.time.day_cutoff_utc())
 
-        folders = self.adapter.execute("SELECT * FROM folders")
-        folder_list = []
+        def _tx(conn):
+            folders = conn.execute("SELECT * FROM folders").fetchall()
+            stats_rows = conn.execute(
+                """
+                SELECT cd.deck_id,
+                       SUM(CASE WHEN c.reps = 0 OR c.reps IS NULL THEN 1 ELSE 0 END) as new_count,
+                       SUM(CASE
+                           WHEN c.reps > 0 AND (
+                               (c.state IN (1, 3) AND c.next_review <= ?)
+                               OR ((c.state NOT IN (1, 3) OR c.state IS NULL)
+                                   AND c.next_review <= ?)
+                           ) THEN 1
+                           ELSE 0
+                       END) as due_count
+                FROM card_decks cd
+                JOIN cards c ON cd.card_id = c.id
+                GROUP BY cd.deck_id
+                """,
+                (now_str, day_cutoff_str),
+            ).fetchall()
+            deck_folders_rows = conn.execute(
+                """
+                SELECT df.folder_id, d.* FROM decks d
+                JOIN deck_folders df ON d.id = df.deck_id
+                """
+            ).fetchall()
+            unassigned_decks = conn.execute(
+                """
+                SELECT d.* FROM decks d
+                LEFT JOIN deck_folders df ON d.id = df.deck_id
+                WHERE df.folder_id IS NULL
+                """
+            ).fetchall()
+            return folders, stats_rows, deck_folders_rows, unassigned_decks
 
-        stats_query = """
-            SELECT cd.deck_id,
-                   SUM(CASE WHEN c.reps = 0 OR c.reps IS NULL THEN 1 ELSE 0 END) as new_count,
-                   SUM(CASE
-                       WHEN c.reps > 0 AND (
-                           (c.state IN (1, 3) AND c.next_review <= ?)
-                           OR ((c.state NOT IN (1, 3) OR c.state IS NULL)
-                               AND c.next_review <= ?)
-                       ) THEN 1
-                       ELSE 0
-                   END) as due_count
-            FROM card_decks cd
-            JOIN cards c ON cd.card_id = c.id
-            GROUP BY cd.deck_id
-        """
-        stats_rows = self.adapter.execute(stats_query, (now_str, day_cutoff_str))
+        folders, stats_rows, deck_folders_rows, unassigned_decks = (
+            self.adapter.transaction(_tx)
+        )
+
         deck_stats = {
             row["deck_id"]: {
                 "new_count": row["new_count"],
@@ -41,11 +61,6 @@ class FolderDeckRepoImpl:
             }
             for row in stats_rows
         }
-
-        deck_folders_rows = self.adapter.execute("""
-            SELECT df.folder_id, d.* FROM decks d
-            JOIN deck_folders df ON d.id = df.deck_id
-        """)
 
         folder_decks_map: dict[int, list[DeckRow]] = {}
         for row in deck_folders_rows:
@@ -56,16 +71,11 @@ class FolderDeckRepoImpl:
             d_dict.update(stats)
             folder_decks_map.setdefault(fid, []).append(DeckRow(**d_dict))
 
+        folder_list = []
         for f in folders:
             f_dict = dict(f)
             f_dict["decks"] = folder_decks_map.get(f["id"], [])
             folder_list.append(FolderWithDecks(**f_dict))
-
-        unassigned_decks = self.adapter.execute("""
-            SELECT d.* FROM decks d
-            LEFT JOIN deck_folders df ON d.id = df.deck_id
-            WHERE df.folder_id IS NULL
-        """)
 
         unassigned_list = []
         for d in unassigned_decks:
@@ -98,21 +108,18 @@ class FolderDeckRepoImpl:
         def _tx(conn):
             cur = conn.cursor()
             try:
-                cur.execute(
-                    "INSERT INTO decks (name) VALUES (?, ?)"
-                    if False
-                    else "INSERT INTO decks (name) VALUES (?)",
-                    (name.strip(),),
-                )
+                cur.execute("INSERT INTO decks (name) VALUES (?)", (name.strip(),))
                 deck_id = cur.lastrowid
             except sqlite3.IntegrityError:
                 raise ValueError(f"牌組「{name.strip()}」已存在！")
             if folder_ids:
-                for fid in folder_ids:
-                    cur.execute(
-                        "INSERT INTO deck_folders (deck_id, folder_id) VALUES (?, ?)",
-                        (deck_id, fid),
+                try:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO deck_folders (deck_id, folder_id) VALUES (?, ?)",
+                        [(deck_id, fid) for fid in folder_ids],
                     )
+                except sqlite3.IntegrityError:
+                    raise ValueError("所選資料夾不存在或已被刪除！")
             return deck_id
 
         return self.adapter.transaction(_tx)
@@ -135,13 +142,17 @@ class FolderDeckRepoImpl:
                 )
             except sqlite3.IntegrityError:
                 raise ValueError(f"牌組名稱「{name.strip()}」已被其他牌組使用！")
+            if cur.rowcount == 0:
+                raise ValueError("找不到該牌組！")
             cur.execute("DELETE FROM deck_folders WHERE deck_id = ?", (deck_id,))
             if folder_ids:
-                for fid in folder_ids:
-                    cur.execute(
-                        "INSERT INTO deck_folders (deck_id, folder_id) VALUES (?, ?)",
-                        (deck_id, fid),
+                try:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO deck_folders (deck_id, folder_id) VALUES (?, ?)",
+                        [(deck_id, fid) for fid in folder_ids],
                     )
+                except sqlite3.IntegrityError:
+                    raise ValueError("所選資料夾不存在或已被刪除！")
             if card_type is not None:
                 cur.execute(
                     "UPDATE cards SET card_type = ? WHERE id IN "
@@ -161,6 +172,20 @@ class FolderDeckRepoImpl:
 
         self.adapter.transaction(_tx)
 
+    def get_deck_by_id(self, deck_id: int) -> DeckRow | None:
+        rows = self.adapter.execute(
+            "SELECT id, name FROM decks WHERE id = ?", (deck_id,)
+        )
+        if not rows:
+            return None
+        return DeckRow(**rows[0])
+
+    def get_folder_name(self, folder_id: int) -> str | None:
+        rows = self.adapter.execute(
+            "SELECT name FROM folders WHERE id = ?", (folder_id,)
+        )
+        return rows[0]["name"] if rows else None
+
     def get_deck_folders(self, deck_id: int) -> list[int]:
         rows = self.adapter.execute(
             "SELECT folder_id FROM deck_folders WHERE deck_id = ?", (deck_id,)
@@ -172,5 +197,5 @@ class FolderDeckRepoImpl:
         return [DeckRow(**dict(r)) for r in rows]
 
     def list_all_folders(self) -> list[FolderWithDecks]:
-        folders, _ = self.list_folders_with_decks()
-        return folders
+        rows = self.adapter.execute("SELECT id, name FROM folders")
+        return [FolderWithDecks(id=r["id"], name=r["name"], decks=[]) for r in rows]

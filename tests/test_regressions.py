@@ -210,6 +210,71 @@ class PersistenceRegressionTests(unittest.TestCase):
 
         self.assertEqual(badge_due_count, study_due_count)
 
+    def test_schema_creates_front_and_revlog_state_time_indexes(self):
+        indexes = {
+            row["name"]
+            for row in self.adapter.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        self.assertIn("idx_cards_front", indexes)
+        self.assertIn("idx_revlog_state_time", indexes)
+
+    def test_create_exam_rolls_back_if_distribution_fails(self):
+        time_provider = FixedTimeProvider(self.now)
+        folder_deck_repo = FolderDeckRepoImpl(self.adapter, time_provider)
+        settings_repo = SettingsRepoImpl(self.adapter)
+        scheduler = ExamSchedulerImpl(
+            self.adapter,
+            self.repo,
+            folder_deck_repo,
+            settings_repo,
+            time_provider,
+        )
+        deck_id = folder_deck_repo.create_deck("Rollback Deck")
+        with patch.object(scheduler, "distribute", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                scheduler.create_exam(
+                    "Should Rollback",
+                    (self.now + timedelta(days=5)).isoformat(),
+                    deck_ids=[deck_id],
+                )
+        self.assertEqual(self.adapter.execute("SELECT * FROM exams"), [])
+
+    def test_import_exams_csv_enforces_row_limit_and_reports_skipped(self):
+        time_provider = FixedTimeProvider(self.now)
+        folder_deck_repo = FolderDeckRepoImpl(self.adapter, time_provider)
+        settings_repo = SettingsRepoImpl(self.adapter)
+        scheduler = ExamSchedulerImpl(
+            self.adapter,
+            self.repo,
+            folder_deck_repo,
+            settings_repo,
+            time_provider,
+        )
+        folder_deck_repo.create_deck("Valid Deck")
+        imported, skipped = scheduler.import_exams_csv_detailed(
+            "Midterm,2026-10-01,deck,Valid Deck\nBad,2026-10-01,deck,Missing Deck\n"
+        )
+        self.assertEqual(imported, 1)
+        self.assertEqual(len(skipped), 1)
+        too_many = "\n".join("E,2026-10-01,deck,Valid Deck" for _ in range(10001))
+        with self.assertRaises(ValueError):
+            scheduler.import_exams_csv_detailed(too_many)
+
+    def test_configure_database_switches_db_path_cleanly(self):
+        import database as db
+
+        original_path = db._db_path
+        alt_path = str(Path(self.temp_dir.name) / "alt.db")
+        try:
+            db.configure_database(alt_path, webhook_url="")
+            self.assertEqual(db._adapter.path, alt_path)
+            did = db.create_deck("Switched DB")
+            self.assertEqual(db.get_deck_by_id(did)["name"], "Switched DB")
+        finally:
+            db.configure_database(original_path, webhook_url="")
+
 
 if __name__ == "__main__":
     unittest.main()

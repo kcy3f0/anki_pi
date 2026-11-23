@@ -7,6 +7,22 @@ from domain.protocols import TimeProvider
 __all__ = ["TimeProvider", "SystemTimeProvider", "FixedTimeProvider"]
 
 
+def _compute_day_cutoff_utc(
+    now_utc: datetime, tz_offset_hours: int = 8, rollover_hour: int = 4
+) -> datetime:
+    local_tz = timezone(timedelta(hours=tz_offset_hours))
+    now_local = now_utc.astimezone(local_tz)
+    if now_local.hour < rollover_hour:
+        cutoff_local = now_local.replace(
+            hour=rollover_hour, minute=0, second=0, microsecond=0
+        )
+    else:
+        cutoff_local = (now_local + timedelta(days=1)).replace(
+            hour=rollover_hour, minute=0, second=0, microsecond=0
+        )
+    return cutoff_local.astimezone(timezone.utc)
+
+
 class SystemTimeProvider:
     """生產環境：真實系統時間。"""
 
@@ -16,18 +32,9 @@ class SystemTimeProvider:
     def day_cutoff_utc(
         self, tz_offset_hours: int = 8, rollover_hour: int = 4
     ) -> datetime:
-        now_utc = self.now_utc()
-        local_tz = timezone(timedelta(hours=tz_offset_hours))
-        now_local = now_utc.astimezone(local_tz)
-        if now_local.hour < rollover_hour:
-            cutoff_local = now_local.replace(
-                hour=rollover_hour, minute=0, second=0, microsecond=0
-            )
-        else:
-            cutoff_local = (now_local + timedelta(days=1)).replace(
-                hour=rollover_hour, minute=0, second=0, microsecond=0
-            )
-        return cutoff_local.astimezone(timezone.utc)
+        return _compute_day_cutoff_utc(
+            self.now_utc(), tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
+        )
 
     def parse_iso(self, text: str) -> datetime | None:
         """完整複製原 parse_db_datetime 邏輯：時區後綴、微秒截斷、多格式嘗試。"""
@@ -78,8 +85,11 @@ class SystemTimeProvider:
         if not dt:
             return ""
         if isinstance(dt, str):
-            return dt
-        return dt.isoformat()
+            parsed = self.parse_iso(dt)
+            return parsed.isoformat() if parsed is not None else dt
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc).isoformat()
+        return dt.astimezone(timezone.utc).isoformat()
 
 
 class FixedTimeProvider:
@@ -100,20 +110,12 @@ class FixedTimeProvider:
     def day_cutoff_utc(
         self, tz_offset_hours: int = 8, rollover_hour: int = 4
     ) -> datetime:
-        local_tz = timezone(timedelta(hours=tz_offset_hours))
-        now_local = self._now.astimezone(local_tz)
-        if now_local.hour < rollover_hour:
-            cutoff_local = now_local.replace(
-                hour=rollover_hour, minute=0, second=0, microsecond=0
-            )
-        else:
-            cutoff_local = (now_local + timedelta(days=1)).replace(
-                hour=rollover_hour, minute=0, second=0, microsecond=0
-            )
-        return cutoff_local.astimezone(timezone.utc)
+        return _compute_day_cutoff_utc(
+            self._now, tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
+        )
 
     def parse_iso(self, text: str) -> datetime | None:
         return SystemTimeProvider().parse_iso(text)
 
-    def format_iso(self, dt: datetime | None) -> str:
+    def format_iso(self, dt: datetime | str | None) -> str:
         return SystemTimeProvider().format_iso(dt)

@@ -1,13 +1,25 @@
 # schedulers/fsrc_scheduler.py
 from __future__ import annotations
+import math
+from datetime import datetime, timezone, timedelta
 from fsrs import Scheduler, Card, Rating, State
 from domain.models import CardState, ScheduledReview
-from datetime import datetime, timezone, timedelta
 
 
 class FsrcSchedulerImpl:
-    def __init__(self):
-        self._parameters: tuple[float, ...] | None = None
+    """Stateless FSRS scheduler wrapper."""
+
+    def validate_parameters(self, weights: tuple[float, ...]) -> None:
+        if len(weights) != 21:
+            raise ValueError("FSRS parameters must be 21 floats")
+        if not all(
+            isinstance(w, (int, float)) and not isinstance(w, bool) and math.isfinite(w)
+            for w in weights
+        ):
+            raise ValueError("FSRS parameters must all be finite numbers")
+        # Let the installed FSRS version enforce its parameter bounds now,
+        # before a bad setting can make every review request fail.
+        Scheduler(parameters=weights)
 
     def review(
         self,
@@ -16,9 +28,17 @@ class FsrcSchedulerImpl:
         now: datetime,
         retention: float,
         exam_cutoff: datetime | None = None,
+        parameters: tuple[float, ...] | None = None,
     ) -> ScheduledReview:
         if rating not in (1, 2, 3, 4):
             raise ValueError("rating must be 1..4")
+        if not (
+            isinstance(retention, (int, float))
+            and not isinstance(retention, bool)
+            and math.isfinite(retention)
+            and 0.0 < retention < 1.0
+        ):
+            raise ValueError("desired_retention must be between 0 and 1")
 
         fsrs_card = Card()
         fsrs_card.state = State(card.state) if card.reps > 0 else State.Learning
@@ -29,11 +49,11 @@ class FsrcSchedulerImpl:
         fsrs_card.due = card.due
 
         s = (
-            Scheduler(parameters=self._parameters, desired_retention=retention)
-            if self._parameters
+            Scheduler(parameters=parameters, desired_retention=retention)
+            if parameters is not None
             else Scheduler(desired_retention=retention)
         )
-        new_card, review_log = s.review_card(fsrs_card, Rating(rating), now)
+        new_card, _review_log = s.review_card(fsrs_card, Rating(rating), now)
 
         adjusted_due = new_card.due
         if adjusted_due.tzinfo is None:
@@ -57,14 +77,3 @@ class FsrcSchedulerImpl:
             difficulty=new_card.difficulty,
             last_review=new_card.last_review,
         )
-
-    def get_parameters(self) -> tuple[float, ...] | None:
-        return self._parameters
-
-    def set_parameters(self, weights: tuple[float, ...]) -> None:
-        if len(weights) != 21:
-            raise ValueError("FSRS parameters must be 21 floats")
-        # Let the installed FSRS version enforce its parameter bounds now,
-        # before a bad setting can make every review request fail.
-        Scheduler(parameters=weights)
-        self._parameters = weights

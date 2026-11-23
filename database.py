@@ -1,7 +1,12 @@
-# database.py - Strangler Fig facade: delegates to new modules while preserving exact same API
+# database.py - Strangler Fig facade: delegates to domain/repo/scheduler modules
 from __future__ import annotations
+import csv
+import io
 import logging
+import math
+import sqlite3
 from datetime import timedelta, timezone
+from typing import Iterator
 from config import Config
 from adapters.sqlite_adapter import SqliteAdapter
 from domain.time_provider import SystemTimeProvider
@@ -13,32 +18,61 @@ from schedulers.exam_scheduler import ExamSchedulerImpl
 from domain.protocols import Notifier
 from notifiers.discord_notifier import DiscordNotifier
 from notifiers.null_notifier import NullNotifier
-from domain.models import CardScope, ExamScope
+from domain.models import CardRow, CardScope, ExamScope
 
 logger = logging.getLogger(__name__)
 
-# Initialize adapter and domain modules (singletons for backward compatibility)
-_adapter = SqliteAdapter(Config.DATABASE_PATH)
-_time_provider = SystemTimeProvider()
-_card_repo = CardRepoImpl(_adapter, _time_provider)
-_folder_deck_repo = FolderDeckRepoImpl(_adapter, _time_provider)
-_settings_repo = SettingsRepoImpl(_adapter)
-_fsrc_scheduler = FsrcSchedulerImpl()
-_exam_scheduler = ExamSchedulerImpl(
-    _adapter, _card_repo, _folder_deck_repo, _settings_repo, _time_provider
-)
+_db_path: str = Config.DATABASE_PATH
+_adapter: SqliteAdapter
+_time_provider: SystemTimeProvider
+_card_repo: CardRepoImpl
+_folder_deck_repo: FolderDeckRepoImpl
+_settings_repo: SettingsRepoImpl
+_fsrc_scheduler: FsrcSchedulerImpl
+_exam_scheduler: ExamSchedulerImpl
 _notifier: Notifier
-if Config.DISCORD_WEBHOOK_URL:
-    _notifier = DiscordNotifier(Config.DISCORD_WEBHOOK_URL)
-else:
-    _notifier = NullNotifier()
 
 
-# Backward compatibility: expose get_db_connection for tests
+def configure_database(
+    db_path: str | None = None, webhook_url: str | None = None
+) -> None:
+    """Initialize or reconfigure database adapter and domain service singletons."""
+    global _db_path, _adapter, _time_provider, _card_repo
+    global _folder_deck_repo, _settings_repo, _fsrc_scheduler
+    global _exam_scheduler, _notifier
+
+    if db_path is not None:
+        _db_path = db_path
+    resolved_webhook = (
+        Config.DISCORD_WEBHOOK_URL if webhook_url is None else webhook_url
+    )
+
+    _adapter = SqliteAdapter(_db_path)
+    _time_provider = SystemTimeProvider()
+    _card_repo = CardRepoImpl(_adapter, _time_provider)
+    _folder_deck_repo = FolderDeckRepoImpl(_adapter, _time_provider)
+    _settings_repo = SettingsRepoImpl(_adapter)
+    _fsrc_scheduler = FsrcSchedulerImpl()
+    _exam_scheduler = ExamSchedulerImpl(
+        _adapter, _card_repo, _folder_deck_repo, _settings_repo, _time_provider
+    )
+    if resolved_webhook:
+        _notifier = DiscordNotifier(resolved_webhook)
+    else:
+        _notifier = NullNotifier()
+
+
+def reset_db_adapter(db_path: str | None = None) -> None:
+    """Alias for configure_database() to support single-process test isolation."""
+    configure_database(db_path=db_path)
+
+
+configure_database()
+
+
+# Backward compatibility: expose get_db_connection for legacy tests
 def get_db_connection():
-    import sqlite3
-
-    conn = sqlite3.connect(Config.DATABASE_PATH, timeout=30.0)
+    conn = sqlite3.connect(_db_path, timeout=30.0)
     conn.execute("PRAGMA foreign_keys = ON;")
     conn.row_factory = sqlite3.Row
     return conn
@@ -49,23 +83,6 @@ _tp = SystemTimeProvider()
 parse_db_datetime = _tp.parse_iso
 format_datetime_for_db = _tp.format_iso
 get_day_cutoff_utc = _tp.day_cutoff_utc
-
-
-# Re-export send_discord_message for backward compatibility
-def send_discord_message(content: str) -> None:
-    if Config.DISCORD_WEBHOOK_URL:
-        import threading
-        import requests
-
-        def run_send():
-            try:
-                requests.post(
-                    Config.DISCORD_WEBHOOK_URL, json={"content": content}, timeout=5
-                )
-            except Exception as e:
-                print(f"Error sending Discord Webhook: {e}")
-
-        threading.Thread(target=run_send, daemon=True).start()
 
 
 class StudyCardsResult(tuple):
@@ -85,40 +102,84 @@ class StudyCardsResult(tuple):
         return instance
 
 
+def _card_to_dict(c: CardRow) -> dict:
+    return {
+        "id": c.id,
+        "front": c.front,
+        "back": c.back,
+        "card_type": c.card_type,
+        "next_review": c.next_review,
+        "state": c.state,
+        "step": c.step,
+        "stability": c.stability,
+        "difficulty": c.difficulty,
+        "last_review": c.last_review,
+        "reps": c.reps,
+        "lapses": c.lapses,
+        "deck_names": c.deck_names,
+        "deck_ids": c.deck_ids,
+    }
+
+
+def _get_daily_new_limit() -> int:
+    try:
+        return max(0, int(_settings_repo.get("daily_new_limit", "0") or "0"))
+    except (TypeError, ValueError):
+        return 0
+
+
 def get_all_folders():
-    return _adapter.execute("SELECT * FROM folders")
+    return [{"id": f.id, "name": f.name} for f in _folder_deck_repo.list_all_folders()]
 
 
 def get_all_decks():
-    return _adapter.execute("SELECT * FROM decks")
+    return [{"id": d.id, "name": d.name} for d in _folder_deck_repo.list_all_decks()]
+
+
+def get_deck_by_id(deck_id: int):
+    deck = _folder_deck_repo.get_deck_by_id(deck_id)
+    if not deck:
+        return None
+    return {"id": deck.id, "name": deck.name}
+
+
+def get_folder_by_id(folder_id: int):
+    name = _folder_deck_repo.get_folder_name(folder_id)
+    if name is None:
+        return None
+    return {"id": folder_id, "name": name}
+
+
+def get_exam_by_id(exam_id: int):
+    name = _exam_scheduler.get_exam_name(exam_id)
+    if name is None:
+        return None
+    return {"id": exam_id, "name": name}
 
 
 def get_folders_with_decks():
     folders, unassigned = _folder_deck_repo.list_folders_with_decks()
-    # Convert to old dict format for backward compatibility
     folder_list = []
     for f in folders:
-        f_dict = {"id": f.id, "name": f.name, "decks": []}
-        for d in f.decks:
-            f_dict["decks"].append(
-                {
-                    "id": d.id,
-                    "name": d.name,
-                    "new_count": d.new_count,
-                    "due_count": d.due_count,
-                }
-            )
-        folder_list.append(f_dict)
-    unassigned_list = []
-    for d in unassigned:
-        unassigned_list.append(
+        decks_in_folder = [
             {
                 "id": d.id,
                 "name": d.name,
                 "new_count": d.new_count,
                 "due_count": d.due_count,
             }
-        )
+            for d in f.decks
+        ]
+        folder_list.append({"id": f.id, "name": f.name, "decks": decks_in_folder})
+    unassigned_list = [
+        {
+            "id": d.id,
+            "name": d.name,
+            "new_count": d.new_count,
+            "due_count": d.due_count,
+        }
+        for d in unassigned
+    ]
     return folder_list, unassigned_list
 
 
@@ -152,49 +213,12 @@ def get_deck_folders(deck_id):
 def get_all_cards_paged(search="", page=1, limit=50, deck_id=None):
     scope = CardScope(deck_id=deck_id) if deck_id else CardScope()
     cards, total = _card_repo.list(scope, search, page, limit)
-    # Convert to old dict format
-    card_list = []
-    for c in cards:
-        c_dict = {
-            "id": c.id,
-            "front": c.front,
-            "back": c.back,
-            "card_type": c.card_type,
-            "next_review": c.next_review,
-            "state": c.state,
-            "step": c.step,
-            "stability": c.stability,
-            "difficulty": c.difficulty,
-            "last_review": c.last_review,
-            "reps": c.reps,
-            "lapses": c.lapses,
-            "deck_names": c.deck_names,
-            "deck_ids": c.deck_ids,
-        }
-        card_list.append(c_dict)
-    return card_list, total
+    return [_card_to_dict(c) for c in cards], total
 
 
 def get_card_by_id(card_id):
     card = _card_repo.get_by_id(card_id)
-    if card:
-        return {
-            "id": card.id,
-            "front": card.front,
-            "back": card.back,
-            "card_type": card.card_type,
-            "next_review": card.next_review,
-            "state": card.state,
-            "step": card.step,
-            "stability": card.stability,
-            "difficulty": card.difficulty,
-            "last_review": card.last_review,
-            "reps": card.reps,
-            "lapses": card.lapses,
-            "deck_names": card.deck_names,
-            "deck_ids": card.deck_ids,
-        }
-    return None
+    return _card_to_dict(card) if card else None
 
 
 def add_card(front, back, card_type, deck_ids):
@@ -235,96 +259,69 @@ def get_study_cards(deck_id=None, folder_id=None, exam_id=None):
     elif exam_id:
         scope["exam_id"] = exam_id
 
-    try:
-        daily_new_limit = int(_settings_repo.get("daily_new_limit", "0") or "0")
-    except (TypeError, ValueError):
-        daily_new_limit = 0
     due_cards = _exam_scheduler.get_due_cards(
-        scope, _time_provider.now_utc(), daily_new_limit
+        scope, _time_provider.now_utc(), _get_daily_new_limit()
+    )
+    return StudyCardsResult(
+        [_card_to_dict(c) for c in due_cards.new_cards],
+        [_card_to_dict(c) for c in due_cards.due_cards],
+        due_cards.next_due_at,
     )
 
-    # Convert to old dict format
-    new_cards = []
-    for c in due_cards.new_cards:
-        new_cards.append(
-            {
-                "id": c.id,
-                "front": c.front,
-                "back": c.back,
-                "card_type": c.card_type,
-                "next_review": c.next_review,
-                "state": c.state,
-                "step": c.step,
-                "stability": c.stability,
-                "difficulty": c.difficulty,
-                "last_review": c.last_review,
-                "reps": c.reps,
-                "lapses": c.lapses,
-                "deck_names": c.deck_names,
-                "deck_ids": c.deck_ids,
-            }
-        )
-    due_list = []
-    for c in due_cards.due_cards:
-        due_list.append(
-            {
-                "id": c.id,
-                "front": c.front,
-                "back": c.back,
-                "card_type": c.card_type,
-                "next_review": c.next_review,
-                "state": c.state,
-                "step": c.step,
-                "stability": c.stability,
-                "difficulty": c.difficulty,
-                "last_review": c.last_review,
-                "reps": c.reps,
-                "lapses": c.lapses,
-                "deck_names": c.deck_names,
-                "deck_ids": c.deck_ids,
-            }
-        )
-    return StudyCardsResult(new_cards, due_list, due_cards.next_due_at)
+
+def _load_retention_setting() -> float:
+    raw = _settings_repo.get("desired_retention", "0.9") or "0.9"
+    try:
+        val = float(raw)
+        if math.isfinite(val) and 0.0 < val < 1.0:
+            return val
+    except (TypeError, ValueError):
+        pass
+    logger.warning("設定中的 desired_retention 無效 (%r)，改用預設 0.9", raw)
+    return 0.9
+
+
+def _load_fsrs_parameters_setting() -> tuple[float, ...] | None:
+    weights_str = (_settings_repo.get("fsrs_weights", "") or "").strip()
+    if not weights_str:
+        return None
+    try:
+        weights = tuple(float(w.strip()) for w in weights_str.split(","))
+        _fsrc_scheduler.validate_parameters(weights)
+        return weights
+    except ValueError as e:
+        logger.error("FSRS 參數解析或驗證失敗，改用預設參數: %s", e)
+        return None
 
 
 def submit_card_review(card_id, rating_val, request_id=None):
     if request_id:
-        prior = _adapter.execute(
-            """
-            SELECT c.next_review FROM review_requests rr
-            JOIN cards c ON c.id = rr.card_id
-            WHERE rr.request_id = ? AND rr.card_id = ?
-            """,
-            (request_id, card_id),
-        )
+        prior = _card_repo.get_review_request(request_id)
         if prior:
-            return prior[0]["next_review"]
+            prior_card_id, prior_next_review = prior
+            if prior_card_id != card_id:
+                raise ValueError("request_id 已被其他卡片使用。")
+            return prior_next_review
+
     card_state = _card_repo.get_card_state(card_id)
     if not card_state:
         logger.warning("嘗試複習不存在的卡片: card_id=%d", card_id)
         return None
 
-    retention = float(_settings_repo.get("desired_retention", "0.9") or "0.9")
-    weights_str = _settings_repo.get("fsrs_weights", "")
-    if weights_str:
-        try:
-            weights = tuple(float(w.strip()) for w in weights_str.split(","))
-            if len(weights) == 21:
-                _fsrc_scheduler.set_parameters(weights)
-                logger.info("使用自定義 FSRS 參數（%d 維）", len(weights))
-            else:
-                logger.warning(
-                    "FSRS 參數數量錯誤（需 21 個，目前 %d 個）", len(weights)
-                )
-        except ValueError as e:
-            logger.error("FSRS 參數解析失敗: %s", e)
+    retention = _load_retention_setting()
+    parameters = _load_fsrs_parameters_setting()
 
     exam_cutoff = _exam_scheduler.get_earliest_exam_cutoff(card_id)
+    now = _time_provider.now_utc()
     scheduled = _fsrc_scheduler.review(
-        card_state, rating_val, _time_provider.now_utc(), retention, exam_cutoff
+        card_state,
+        rating_val,
+        now,
+        retention,
+        exam_cutoff,
+        parameters=parameters,
     )
 
-    # Get reps and lapses from current card state
     reps = card_state.reps + 1
     lapses = card_state.lapses + (1 if rating_val == 1 else 0)
 
@@ -333,22 +330,18 @@ def submit_card_review(card_id, rating_val, request_id=None):
         scheduled,
         reps,
         lapses,
-        _time_provider.now_utc(),
+        now,
         rating_val,
         card_state.state,
         request_id=request_id,
     )
     if not saved:
-        prior = _adapter.execute(
-            "SELECT next_review FROM cards WHERE id = ?", (card_id,)
-        )
-        return prior[0]["next_review"] if prior else None
+        card_row = _card_repo.get_by_id(card_id)
+        return card_row.next_review if card_row else None
 
-    # Get deck names for notification
     card_row = _card_repo.get_by_id(card_id)
     deck_names = card_row.deck_names if card_row else []
 
-    # Send notification
     from domain.events import CardReviewedEvent
 
     _notifier.notify(
@@ -424,33 +417,32 @@ def distribute_exam_cards(exam_id, conn=None):
 
 def process_expired_exams():
     _exam_scheduler.process_expired(_time_provider.now_utc())
-    # The new scheduler already handles redistribution internally
 
 
 def get_all_exams():
     exams = _exam_scheduler.get_all_exams()
-    # Convert to old dict format
     exam_list = []
     for e in exams:
-        e_dict = {
-            "id": e.id,
-            "name": e.name,
-            "date": _time_provider.format_iso(e.date),
-            "display_date": e.date.astimezone(timezone(timedelta(hours=8))).strftime(
-                "%Y-%m-%d"
-            ),
-            "processed": e.processed,
-            "decks": [{"id": d.id, "name": d.name} for d in e.decks],
-            "folders": [{"id": f.id, "name": f.name} for f in e.folders],
-            "total_cards": e.total_cards,
-            "learned_cards": e.learned_cards,
-            "progress_percent": e.progress_percent,
-            "days_remaining": e.days_remaining,
-            "seconds_remaining": e.seconds_remaining,
-            "countdown_str": e.countdown_str,
-            "is_expired": e.is_expired,
-        }
-        exam_list.append(e_dict)
+        exam_list.append(
+            {
+                "id": e.id,
+                "name": e.name,
+                "date": _time_provider.format_iso(e.date),
+                "display_date": e.date.astimezone(
+                    timezone(timedelta(hours=8))
+                ).strftime("%Y-%m-%d"),
+                "processed": e.processed,
+                "decks": [{"id": d.id, "name": d.name} for d in e.decks],
+                "folders": [{"id": f.id, "name": f.name} for f in e.folders],
+                "total_cards": e.total_cards,
+                "learned_cards": e.learned_cards,
+                "progress_percent": e.progress_percent,
+                "days_remaining": e.days_remaining,
+                "seconds_remaining": e.seconds_remaining,
+                "countdown_str": e.countdown_str,
+                "is_expired": e.is_expired,
+            }
+        )
     return exam_list
 
 
@@ -458,21 +450,16 @@ def create_exam(name, date_str, deck_ids=None, folder_ids=None):
     exam_id = _exam_scheduler.create_exam(
         name, date_str, deck_ids or [], folder_ids or []
     )
-    utc_dt = _exam_scheduler._parse_user_datetime(date_str)
+    utc_dt = _exam_scheduler.parse_user_datetime(date_str)
     from domain.events import ExamCreatedEvent
 
-    _notifier.notify(ExamCreatedEvent(name=name, date=utc_dt))
+    if utc_dt is not None:
+        _notifier.notify(ExamCreatedEvent(name=name, date=utc_dt))
     return exam_id
 
 
 def delete_exam(exam_id):
-    # Get name before deletion for notification
-    exams = _exam_scheduler.get_all_exams()
-    exam_name = None
-    for e in exams:
-        if e.id == exam_id:
-            exam_name = e.name
-            break
+    exam_name = _exam_scheduler.get_exam_name(exam_id)
     _exam_scheduler.delete_exam(exam_id)
     if exam_name:
         from domain.events import ExamDeletedEvent
@@ -489,177 +476,91 @@ def import_exams_csv(csv_text):
     return count
 
 
+def import_exams_csv_detailed(csv_text: str) -> tuple[int, list[str]]:
+    count, skipped = _exam_scheduler.import_exams_csv_detailed(csv_text)
+    if count:
+        from domain.events import ExamsImportedEvent
+
+        _notifier.notify(ExamsImportedEvent(count=count))
+    return count, skipped
+
+
 def validate_fsrs_weights(weights):
     """Validate weights against the installed FSRS implementation."""
-    FsrcSchedulerImpl().set_parameters(tuple(weights))
+    _fsrc_scheduler.validate_parameters(tuple(weights))
 
 
 def get_today_cards(only_exams=True):
-    # Use the new exam scheduler's get_due_cards for all decks
-    # This is a simplified implementation for backward compatibility
-    all_decks = _folder_deck_repo.list_all_decks()
-    try:
-        daily_new_limit = int(_settings_repo.get("daily_new_limit", "0") or "0")
-    except (TypeError, ValueError):
-        daily_new_limit = 0
-
-    new_cards_dict = {}
-    due_cards_dict = {}
-
-    for d in all_decks:
-        scope = ExamScope(deck_id=d.id)
-        due = _exam_scheduler.get_due_cards(scope, _time_provider.now_utc(), 0)
-        for c in due.new_cards:
-            new_cards_dict[c.id] = c
-        for c in due.due_cards:
-            due_cards_dict[c.id] = c
-
-    # Filter by only_exams flag
-    # Get exam deck ids
-    active_exams = _adapter.execute(
-        "SELECT id FROM exams WHERE date > ? AND processed = 0",
-        (_time_provider.format_iso(_time_provider.now_utc()),),
+    due = _exam_scheduler.get_today_cards(
+        only_exams, _time_provider.now_utc(), _get_daily_new_limit()
     )
-    exam_deck_ids = set()
-    for e in active_exams:
-        direct = _adapter.execute(
-            "SELECT deck_id FROM exam_decks WHERE exam_id = ?", (e["id"],)
-        )
-        for d in direct:
-            exam_deck_ids.add(d["deck_id"])
-        folder_decks = _adapter.execute(
-            """
-            SELECT df.deck_id FROM deck_folders df
-            JOIN exam_folders ef ON df.folder_id = ef.folder_id
-            WHERE ef.exam_id = ?
-        """,
-            (e["id"],),
-        )
-        for d in folder_decks:
-            exam_deck_ids.add(d["deck_id"])
-
-    # Apply the setting once across the complete, de-duplicated daily queue.
-    if daily_new_limit > 0:
-        day_start = _time_provider.day_cutoff_utc() - timedelta(days=1)
-        learned = _adapter.execute(
-            "SELECT COUNT(DISTINCT card_id) AS cnt FROM revlog "
-            "WHERE review_state = 0 AND review_time >= ? "
-            "AND id > CAST(COALESCE((SELECT value FROM settings "
-            "WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)",
-            (_time_provider.format_iso(day_start),),
-        )
-        remaining = max(0, daily_new_limit - (learned[0]["cnt"] if learned else 0))
-        ordered_ids = sorted(
-            new_cards_dict,
-            key=lambda card_id: (
-                0
-                if any(d in exam_deck_ids for d in new_cards_dict[card_id].deck_ids)
-                else 1,
-                new_cards_dict[card_id].next_review,
-                card_id,
-            ),
-        )
-        allowed_new_ids = set(ordered_ids[:remaining])
-    else:
-        allowed_new_ids = set(new_cards_dict)
-
-    filtered_new = []
-    filtered_due = []
-    for c in list(new_cards_dict.values()) + list(due_cards_dict.values()):
-        is_exam_deck = any(deck_id in exam_deck_ids for deck_id in c.deck_ids)
-        if (only_exams and is_exam_deck) or (not only_exams and not is_exam_deck):
-            c_dict = {
-                "id": c.id,
-                "front": c.front,
-                "back": c.back,
-                "card_type": c.card_type,
-                "next_review": c.next_review,
-                "state": c.state,
-                "step": c.step,
-                "stability": c.stability,
-                "difficulty": c.difficulty,
-                "last_review": c.last_review,
-                "reps": c.reps,
-                "lapses": c.lapses,
-                "deck_names": c.deck_names,
-                "deck_ids": c.deck_ids,
-            }
-            if c.id in new_cards_dict:
-                if c.id not in allowed_new_ids:
-                    continue
-                filtered_new.append(c_dict)
-            else:
-                filtered_due.append(c_dict)
-
-    # Compute earliest next_due_at for today's scope
-    now_utc = _time_provider.now_utc()
-    next_due_dt = None
-    for d in all_decks:
-        is_exam_deck = d.id in exam_deck_ids
-        if (only_exams and is_exam_deck) or (not only_exams and not is_exam_deck):
-            due = _exam_scheduler.get_due_cards(ExamScope(deck_id=d.id), now_utc, 0)
-            if due.next_due_at:
-                dt = _time_provider.parse_iso(due.next_due_at)
-                if dt and (next_due_dt is None or dt < next_due_dt):
-                    next_due_dt = dt
-
-    next_due_at_str = _time_provider.format_iso(next_due_dt) if next_due_dt else None
-    return StudyCardsResult(filtered_new, filtered_due, next_due_at_str)
+    return StudyCardsResult(
+        [_card_to_dict(c) for c in due.new_cards],
+        [_card_to_dict(c) for c in due.due_cards],
+        due.next_due_at,
+    )
 
 
 def get_today_summary_stats():
-    exam_cards = get_today_cards(only_exams=True)
-    general_cards = get_today_cards(only_exams=False)
-
-    return {
-        "exam_new_count": len(exam_cards.new_cards),
-        "exam_due_count": len(exam_cards.due_cards),
-        "exam_total": len(exam_cards.new_cards) + len(exam_cards.due_cards),
-        "general_new_count": len(general_cards.new_cards),
-        "general_due_count": len(general_cards.due_cards),
-        "general_total": len(general_cards.new_cards) + len(general_cards.due_cards),
-        "today_total": len(exam_cards.new_cards)
-        + len(exam_cards.due_cards)
-        + len(general_cards.new_cards)
-        + len(general_cards.due_cards),
-    }
-
-
-def get_revlog_csv_string():
-    import csv
-    import io
-    import time
-
-    rows = _adapter.execute(
-        "SELECT card_id, review_time, review_rating, review_state, review_duration FROM revlog ORDER BY card_id, review_time"
+    return _exam_scheduler.get_today_summary_stats(
+        _time_provider.now_utc(), _get_daily_new_limit()
     )
 
-    output = io.StringIO()
-    writer = csv.writer(output)
+
+def stream_revlog_csv(batch_size: int = 1000) -> Iterator[str]:
+    """Yield revlog CSV lines in batches to keep memory bounded."""
+    buf = io.StringIO()
+    writer = csv.writer(buf)
     writer.writerow(
         ["card_id", "review_time", "review_rating", "review_state", "review_duration"]
     )
+    yield buf.getvalue()
 
-    for r in rows:
-        dt = _time_provider.parse_iso(r["review_time"])
-        ts_ms = int(dt.timestamp() * 1000) if dt else int(time.time() * 1000)
-        writer.writerow(
-            [
-                r["card_id"],
-                ts_ms,
-                r["review_rating"],
-                r["review_state"],
-                r["review_duration"],
-            ]
+    last_id = 0
+    while True:
+        rows = _adapter.execute(
+            """
+            SELECT id, card_id, review_time, review_rating, review_state, review_duration
+            FROM revlog
+            WHERE id > ?
+            ORDER BY id ASC
+            LIMIT ?
+            """,
+            (last_id, batch_size),
         )
+        if not rows:
+            break
 
-    return output.getvalue()
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        for r in rows:
+            last_id = r["id"]
+            dt = _time_provider.parse_iso(r["review_time"])
+            if dt is None:
+                logger.warning(
+                    "revlog id=%s 的 review_time 無效 (%r)，以空值匯出",
+                    r["id"],
+                    r["review_time"],
+                )
+                ts_ms: int | str = ""
+            else:
+                ts_ms = int(dt.timestamp() * 1000)
+            writer.writerow(
+                [
+                    r["card_id"],
+                    ts_ms,
+                    r["review_rating"],
+                    r["review_state"],
+                    r["review_duration"],
+                ]
+            )
+        yield buf.getvalue()
+
+
+def get_revlog_csv_string():
+    return "".join(stream_revlog_csv())
 
 
 def init_db_schema():
     # Already handled by SqliteAdapter auto_init
     pass
-
-
-# Ensure schema is initialized
-init_db_schema()

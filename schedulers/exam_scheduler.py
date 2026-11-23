@@ -2,8 +2,11 @@
 from __future__ import annotations
 import csv
 import io
+import logging
 import random
+import sqlite3
 from datetime import datetime, timedelta, timezone
+from adapters.sql_helpers import EXAM_DECKS_SUBQUERY, chunked, fetch_card_decks
 from domain.protocols import (
     DatabaseAdapter,
     CardRepo,
@@ -21,8 +24,28 @@ from domain.models import (
     FolderWithDecks,
 )
 
+logger = logging.getLogger(__name__)
+
+_ACTIVE_EXAM_DECKS_CTE = """
+WITH active_exam_decks AS (
+    SELECT ed.deck_id
+    FROM exam_decks ed
+    JOIN exams e ON e.id = ed.exam_id
+    WHERE e.date > ? AND e.processed = 0
+    UNION
+    SELECT df.deck_id
+    FROM deck_folders df
+    JOIN exam_folders ef ON df.folder_id = ef.folder_id
+    JOIN exams e ON e.id = ef.exam_id
+    WHERE e.date > ? AND e.processed = 0
+)
+"""
+
 
 class ExamSchedulerImpl:
+    CSV_MAX_SIZE = 1024 * 1024  # 1MB
+    CSV_MAX_ROWS = 10000
+
     def __init__(
         self,
         adapter: DatabaseAdapter,
@@ -37,102 +60,147 @@ class ExamSchedulerImpl:
         self.settings_repo = settings_repo
         self.time = time_provider
 
-    def _get_earliest_exam_date(
-        self,
-        conn,
-        deck_id: int | None = None,
-        folder_id: int | None = None,
-        exam_id: int | None = None,
-        now: datetime | None = None,
-    ) -> datetime | None:
-        if now is None:
-            now = self.time.now_utc()
-        now_str = self.time.format_iso(now)
+    @staticmethod
+    def _normalize_limit(daily_new_limit: int | None) -> int:
+        try:
+            limit_val = int(daily_new_limit) if daily_new_limit is not None else 0
+        except (TypeError, ValueError):
+            return 0
+        return max(0, limit_val)
 
-        if exam_id:
-            row = conn.execute(
-                "SELECT date as min_date FROM exams WHERE id = ?", (exam_id,)
-            ).fetchone()
-            if row and row["min_date"]:
-                return self.time.parse_iso(row["min_date"])
-            return None
-
-        if deck_id:
-            row = conn.execute(
-                """
-                SELECT MIN(e.date) as min_date FROM exams e
-                WHERE e.date > ? AND e.processed = 0
-                AND (
-                    e.id IN (SELECT exam_id FROM exam_decks WHERE deck_id = ?)
-                    OR e.id IN (
-                        SELECT exam_id FROM exam_folders WHERE folder_id IN (
-                            SELECT folder_id FROM deck_folders WHERE deck_id = ?
-                        )
-                    )
-                )
+    def _get_learned_today_count(self, conn, day_cutoff_utc: datetime) -> int:
+        day_start_utc = day_cutoff_utc - timedelta(days=1)
+        row = conn.execute(
+            """
+            SELECT COUNT(DISTINCT card_id) AS cnt
+            FROM revlog
+            WHERE review_state = 0 AND review_time >= ?
+              AND id > CAST(COALESCE((SELECT value FROM settings
+                  WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)
             """,
-                (now_str, deck_id, deck_id),
-            ).fetchone()
-        elif folder_id:
-            row = conn.execute(
-                """
-                SELECT MIN(e.date) as min_date FROM exams e
-                WHERE e.date > ? AND e.processed = 0
-                AND (
-                    e.id IN (
-                        SELECT exam_id FROM exam_decks WHERE deck_id IN (
-                            SELECT deck_id FROM deck_folders WHERE folder_id = ?
-                        )
-                    )
-                    OR e.id IN (SELECT exam_id FROM exam_folders WHERE folder_id = ?)
-                )
-            """,
-                (now_str, folder_id, folder_id),
-            ).fetchone()
-        else:
-            return None
+            (self.time.format_iso(day_start_utc),),
+        ).fetchone()
+        return row["cnt"] if row else 0
 
-        if row and row["min_date"]:
-            return self.time.parse_iso(row["min_date"])
-        return None
+    @staticmethod
+    def _rows_to_card_rows(
+        rows, deck_names_map: dict[int, list[str]], deck_ids_map: dict[int, list[int]]
+    ) -> list[CardRow]:
+        result: list[CardRow] = []
+        for r in rows:
+            c_dict = dict(r)
+            c_dict["deck_names"] = deck_names_map.get(r["id"], [])
+            c_dict["deck_ids"] = deck_ids_map.get(r["id"], [])
+            result.append(CardRow(**c_dict))
+        return result
 
     def get_earliest_exam_cutoff(self, card_id: int) -> datetime | None:
         """Get the earliest exam cutoff for a card (for FSRS exam capping)."""
-        # Find decks this card belongs to
-        deck_rows = self.adapter.execute(
-            "SELECT deck_id FROM card_decks WHERE card_id = ?", (card_id,)
-        )
-        if not deck_rows:
-            return None
-
-        deck_ids = [r["deck_id"] for r in deck_rows]
-        now = self.time.now_utc()
-        now_str = self.time.format_iso(now)
-
-        earliest_exam = None
-        for deck_id in deck_ids:
-            rows = self.adapter.execute(
-                """
-                SELECT MIN(e.date) as min_date FROM exams e
-                WHERE e.date > ? AND e.processed = 0
-                AND (
-                    e.id IN (SELECT exam_id FROM exam_decks WHERE deck_id = ?)
-                    OR e.id IN (
-                        SELECT exam_id FROM exam_folders WHERE folder_id IN (
-                            SELECT folder_id FROM deck_folders WHERE deck_id = ?
-                        )
-                    )
+        now_str = self.time.format_iso(self.time.now_utc())
+        rows = self.adapter.execute(
+            """
+            SELECT MIN(e.date) AS min_date
+            FROM exams e
+            WHERE e.date > ? AND e.processed = 0
+              AND (
+                e.id IN (
+                    SELECT ed.exam_id FROM exam_decks ed
+                    JOIN card_decks cd ON cd.deck_id = ed.deck_id
+                    WHERE cd.card_id = ?
                 )
+                OR e.id IN (
+                    SELECT ef.exam_id FROM exam_folders ef
+                    JOIN deck_folders df ON df.folder_id = ef.folder_id
+                    JOIN card_decks cd ON cd.deck_id = df.deck_id
+                    WHERE cd.card_id = ?
+                )
+              )
             """,
-                (now_str, deck_id, deck_id),
+            (now_str, card_id, card_id),
+        )
+        if rows and rows[0]["min_date"]:
+            return self.time.parse_iso(rows[0]["min_date"])
+        return None
+
+    def _preload_earliest_exam_by_card(
+        self, cur, card_ids: list[int], now_str: str
+    ) -> dict[int, datetime]:
+        if not card_ids:
+            return {}
+        deck_exam_rows = cur.execute(
+            """
+            SELECT ed.deck_id, e.date AS exam_date
+            FROM exams e
+            JOIN exam_decks ed ON e.id = ed.exam_id
+            WHERE e.date > ? AND e.processed = 0
+            UNION ALL
+            SELECT df.deck_id, e.date AS exam_date
+            FROM exams e
+            JOIN exam_folders ef ON e.id = ef.exam_id
+            JOIN deck_folders df ON df.folder_id = ef.folder_id
+            WHERE e.date > ? AND e.processed = 0
+            """,
+            (now_str, now_str),
+        ).fetchall()
+
+        deck_earliest: dict[int, datetime] = {}
+        for row in deck_exam_rows:
+            dt = self.time.parse_iso(row["exam_date"])
+            if not dt:
+                continue
+            did = row["deck_id"]
+            if did not in deck_earliest or dt < deck_earliest[did]:
+                deck_earliest[did] = dt
+
+        if not deck_earliest:
+            return {}
+
+        card_earliest: dict[int, datetime] = {}
+        for batch in chunked(card_ids):
+            placeholders = ",".join("?" for _ in batch)
+            links = cur.execute(
+                f"SELECT card_id, deck_id FROM card_decks WHERE card_id IN ({placeholders})",
+                tuple(batch),
+            ).fetchall()
+            for link in links:
+                did = link["deck_id"]
+                if did not in deck_earliest:
+                    continue
+                cid = link["card_id"]
+                dt = deck_earliest[did]
+                if cid not in card_earliest or dt < card_earliest[cid]:
+                    card_earliest[cid] = dt
+        return card_earliest
+
+    def _schedule_card_batch(
+        self,
+        card_ids: list[int],
+        now: datetime,
+        slots: int,
+        cap_date: datetime,
+        *,
+        zero_jitter_on_day_zero: bool,
+    ) -> tuple[list[tuple[str, int]], list[SchedulePlan]]:
+        updates: list[tuple[str, int]] = []
+        plans: list[SchedulePlan] = []
+        if not card_ids:
+            return updates, plans
+
+        shuffled = list(card_ids)
+        random.shuffle(shuffled)
+        for i, card_id in enumerate(shuffled):
+            day_offset = i % slots
+            jitter_minutes = (
+                0
+                if (zero_jitter_on_day_zero and day_offset == 0)
+                else random.randint(0, 60)
             )
-            if rows:
-                row = rows[0]
-                if row and row["min_date"]:
-                    exam_date = self.time.parse_iso(row["min_date"])
-                    if earliest_exam is None or exam_date < earliest_exam:
-                        earliest_exam = exam_date
-        return earliest_exam
+            scheduled_dt = now + timedelta(days=day_offset, minutes=jitter_minutes)
+            if scheduled_dt >= cap_date:
+                scheduled_dt = max(now, cap_date - timedelta(minutes=1))
+            updates.append((self.time.format_iso(scheduled_dt), card_id))
+            plans.append(SchedulePlan(card_id=card_id, next_review=scheduled_dt))
+        return updates, plans
 
     def distribute(
         self,
@@ -153,20 +221,24 @@ class ExamSchedulerImpl:
                 return []
 
             exam_date = self.time.parse_iso(exam["date"])
-            if not exam_date:
+            if not exam_date or exam_date <= now:
                 return []
 
             if card_ids is not None and len(card_ids) > 0:
                 if len(card_ids) > 10000:
                     raise ValueError("card_ids 數量過大（最多 10000）")
-                placeholders = ",".join("?" for _ in card_ids)
-                rows = cur.execute(
-                    f"""
-                    SELECT id, reps, next_review FROM cards
-                    WHERE id IN ({placeholders})
-                """,
-                    card_ids,
-                ).fetchall()
+                rows = []
+                for batch in chunked(card_ids):
+                    placeholders = ",".join("?" for _ in batch)
+                    rows.extend(
+                        cur.execute(
+                            f"""
+                            SELECT id, reps, next_review FROM cards
+                            WHERE id IN ({placeholders})
+                            """,
+                            tuple(batch),
+                        ).fetchall()
+                    )
             else:
                 rows = cur.execute(
                     """
@@ -182,54 +254,32 @@ class ExamSchedulerImpl:
                     INNER JOIN deck_folders df ON cd.deck_id = df.deck_id
                     INNER JOIN exam_folders ef ON df.folder_id = ef.folder_id
                     WHERE ef.exam_id = ?
-                """,
+                    """,
                     (exam_id, exam_id),
                 ).fetchall()
 
             if not rows:
                 return []
 
-            total_days = (exam_date.date() - now.date()).days
-            if exam_date <= now:
-                return []
+            now_str = self.time.format_iso(now)
+            card_earliest = self._preload_earliest_exam_by_card(
+                cur, [r["id"] for r in rows], now_str
+            )
 
-            new_card_ids = []
-            late_card_ids = []
+            new_card_ids: list[int] = []
+            late_card_ids: list[int] = []
 
             for r in rows:
+                # A later exam must never overwrite the schedule created for
+                # an earlier active exam that contains this card.
+                earliest_date = card_earliest.get(r["id"])
+                if earliest_date and earliest_date < exam_date:
+                    continue
+
                 reps = r["reps"] or 0
                 next_review = (
                     self.time.parse_iso(r["next_review"]) if r["next_review"] else None
                 )
-
-                # A later exam must never overwrite the schedule created for
-                # an earlier active exam that contains this card.
-                earliest = cur.execute(
-                    """
-                    SELECT MIN(e.date) AS min_date
-                    FROM exams e
-                    WHERE e.date > ? AND e.processed = 0
-                      AND e.id IN (
-                        SELECT ed.exam_id FROM exam_decks ed
-                        JOIN card_decks cd ON cd.deck_id = ed.deck_id
-                        WHERE cd.card_id = ?
-                        UNION
-                        SELECT ef.exam_id FROM exam_folders ef
-                        JOIN deck_folders df ON df.folder_id = ef.folder_id
-                        JOIN card_decks cd ON cd.deck_id = df.deck_id
-                        WHERE cd.card_id = ?
-                      )
-                    """,
-                    (self.time.format_iso(now), r["id"], r["id"]),
-                ).fetchone()
-                earliest_date = (
-                    self.time.parse_iso(earliest["min_date"])
-                    if earliest and earliest["min_date"]
-                    else None
-                )
-                if earliest_date and earliest_date < exam_date:
-                    continue
-
                 if reps == 0:
                     new_card_ids.append(r["id"])
                 elif next_review and next_review > exam_date:
@@ -238,56 +288,29 @@ class ExamSchedulerImpl:
             if not new_card_ids and not late_card_ids:
                 return []
 
+            total_days = (exam_date.date() - now.date()).days
             cutoff_date = exam_date - timedelta(days=7)
             days_to_cutoff = (cutoff_date.date() - now.date()).days
+            days_for_new = days_to_cutoff if days_to_cutoff > 0 else max(1, total_days)
+            cap_date = cutoff_date if days_to_cutoff > 0 else exam_date
 
-            if days_to_cutoff > 0:
-                days_for_new = days_to_cutoff
-            else:
-                days_for_new = max(1, total_days)
+            new_updates, new_plans = self._schedule_card_batch(
+                new_card_ids,
+                now,
+                days_for_new,
+                cap_date,
+                zero_jitter_on_day_zero=True,
+            )
+            late_updates, late_plans = self._schedule_card_batch(
+                late_card_ids,
+                now,
+                days_for_new,
+                cap_date,
+                zero_jitter_on_day_zero=False,
+            )
 
-            updates = []
-            plans = []
-
-            if new_card_ids:
-                random.shuffle(new_card_ids)
-                for i, card_id in enumerate(new_card_ids):
-                    day_offset = i % days_for_new
-                    jitter_minutes = 0 if day_offset == 0 else random.randint(0, 60)
-                    scheduled_dt = now + timedelta(
-                        days=day_offset, minutes=jitter_minutes
-                    )
-
-                    cap_date = cutoff_date if days_to_cutoff > 0 else exam_date
-                    if scheduled_dt >= cap_date:
-                        scheduled_dt = max(now, cap_date - timedelta(minutes=1))
-
-                    scheduled_str = self.time.format_iso(scheduled_dt)
-                    updates.append((scheduled_str, card_id))
-                    plans.append(
-                        SchedulePlan(card_id=card_id, next_review=scheduled_dt)
-                    )
-
-            if late_card_ids:
-                random.shuffle(late_card_ids)
-                slots = days_for_new
-                for i, card_id in enumerate(late_card_ids):
-                    day_offset = i % slots
-                    jitter_minutes = random.randint(0, 60)
-                    scheduled_dt = now + timedelta(
-                        days=day_offset, minutes=jitter_minutes
-                    )
-
-                    cap_date = cutoff_date if days_to_cutoff > 0 else exam_date
-                    if scheduled_dt >= cap_date:
-                        scheduled_dt = max(now, cap_date - timedelta(minutes=1))
-
-                    scheduled_str = self.time.format_iso(scheduled_dt)
-                    updates.append((scheduled_str, card_id))
-                    plans.append(
-                        SchedulePlan(card_id=card_id, next_review=scheduled_dt)
-                    )
-
+            updates = new_updates + late_updates
+            plans = new_plans + late_plans
             if updates:
                 cur.executemany(
                     "UPDATE cards SET next_review = ? WHERE id = ?", updates
@@ -302,136 +325,294 @@ class ExamSchedulerImpl:
     def get_due_cards(
         self, scope: ExamScope, now: datetime, daily_new_limit: int
     ) -> DueCards:
-        # Determine card_ids based on scope
         if scope.get("deck_id"):
-            card_rows = self.adapter.execute(
-                """
-                SELECT DISTINCT c.* FROM cards c
-                JOIN card_decks cd ON c.id = cd.card_id
-                WHERE cd.deck_id = ?
-            """,
-                (scope["deck_id"],),
-            )
+            from_clause = "FROM cards c JOIN card_decks cd ON c.id = cd.card_id"
+            scope_where = "cd.deck_id = ?"
+            scope_params: tuple = (scope["deck_id"],)
         elif scope.get("folder_id"):
-            card_rows = self.adapter.execute(
-                """
-                SELECT DISTINCT c.* FROM cards c
-                JOIN card_decks cd ON c.id = cd.card_id
-                JOIN deck_folders df ON cd.deck_id = df.deck_id
-                WHERE df.folder_id = ?
-            """,
-                (scope["folder_id"],),
+            from_clause = (
+                "FROM cards c "
+                "JOIN card_decks cd ON c.id = cd.card_id "
+                "JOIN deck_folders df ON cd.deck_id = df.deck_id"
             )
+            scope_where = "df.folder_id = ?"
+            scope_params = (scope["folder_id"],)
         elif scope.get("exam_id"):
-            card_rows = self.adapter.execute(
-                """
-                SELECT DISTINCT c.* FROM cards c
-                JOIN card_decks cd ON c.id = cd.card_id
-                WHERE cd.deck_id IN (
-                    SELECT deck_id FROM exam_decks WHERE exam_id = ?
-                    UNION
-                    SELECT deck_id FROM deck_folders WHERE folder_id IN (
-                        SELECT folder_id FROM exam_folders WHERE exam_id = ?
-                    )
-                )
-            """,
-                (scope["exam_id"], scope["exam_id"]),
-            )
+            from_clause = "FROM cards c JOIN card_decks cd ON c.id = cd.card_id"
+            scope_where = f"cd.deck_id IN ({EXAM_DECKS_SUBQUERY})"
+            scope_params = (scope["exam_id"], scope["exam_id"])
         else:
             return DueCards(new_cards=[], due_cards=[])
 
-        new_cards = []
-        due_cards = []
+        now_str = self.time.format_iso(now)
         day_cutoff_utc = self.time.day_cutoff_utc()
+        day_cutoff_str = self.time.format_iso(day_cutoff_utc)
+        limit_val = self._normalize_limit(daily_new_limit)
 
-        card_ids = [r["id"] for r in card_rows]
-        deck_names_map: dict[int, list[str]] = {}
-        deck_ids_map: dict[int, list[int]] = {}
+        def _tx(conn):
+            remaining_new: int | None = None
+            if limit_val > 0:
+                learned_today = self._get_learned_today_count(conn, day_cutoff_utc)
+                remaining_new = max(0, limit_val - learned_today)
 
-        if card_ids:
-            placeholders = ",".join("?" for _ in card_ids)
-            deck_rows = self.adapter.execute(
-                f"""
-                SELECT cd.card_id, d.name
-                FROM decks d
-                JOIN card_decks cd ON d.id = cd.deck_id
-                WHERE cd.card_id IN ({placeholders})
-            """,
-                tuple(card_ids),
-            )
-            for row in deck_rows:
-                deck_names_map.setdefault(row["card_id"], []).append(row["name"])
+            allow_new = remaining_new is None or remaining_new > 0
 
-            deck_links = self.adapter.execute(
-                f"""
-                SELECT card_id, deck_id FROM card_decks
-                WHERE card_id IN ({placeholders})
-            """,
-                tuple(card_ids),
-            )
-            for row in deck_links:
-                deck_ids_map.setdefault(row["card_id"], []).append(row["deck_id"])
-
-        next_due_dt = None
-        for r in card_rows:
-            c_dict = dict(r)
-            c_dict["deck_names"] = deck_names_map.get(r["id"], [])
-            c_dict["deck_ids"] = deck_ids_map.get(r["id"], [])
-
-            reps = r["reps"] or 0
-            next_review_str = r["next_review"]
-            next_review = self.time.parse_iso(next_review_str)
-
-            if reps == 0:
-                if not next_review or next_review <= now:
-                    new_cards.append(CardRow(**c_dict))
-                elif next_review <= day_cutoff_utc:
-                    if next_due_dt is None or next_review < next_due_dt:
-                        next_due_dt = next_review
-            else:
-                db_state = r["state"]
-                if db_state in (1, 3):
-                    is_due = next_review and next_review <= now
-                else:
-                    is_due = next_review and next_review <= day_cutoff_utc
-
-                if is_due:
-                    due_cards.append(CardRow(**c_dict))
-                elif (
-                    next_review and next_review > now and next_review <= day_cutoff_utc
-                ):
-                    if next_due_dt is None or next_review < next_due_dt:
-                        next_due_dt = next_review
-
-        # Apply daily new limit (0, negative, or None means unlimited)
-        try:
-            limit_val = int(daily_new_limit) if daily_new_limit is not None else 0
-        except (TypeError, ValueError):
-            limit_val = 0
-
-        if limit_val > 0:
-            day_start_utc = day_cutoff_utc - timedelta(days=1)
-            rows = self.adapter.execute(
+            if allow_new:
+                new_sql = f"""
+                    SELECT DISTINCT c.* {from_clause}
+                    WHERE {scope_where}
+                      AND (c.reps = 0 OR c.reps IS NULL)
+                      AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
+                    ORDER BY c.next_review ASC, c.id ASC
                 """
-                SELECT COUNT(DISTINCT card_id) as cnt
-                FROM revlog
-                WHERE review_state = 0 AND review_time >= ?
-                  AND id > CAST(COALESCE((SELECT value FROM settings
-                      WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)
+                new_params = scope_params + (now_str,)
+                if remaining_new is not None:
+                    new_sql += " LIMIT ?"
+                    new_params += (remaining_new,)
+                new_rows = conn.execute(new_sql, new_params).fetchall()
+            else:
+                new_rows = []
+
+            due_rows = conn.execute(
+                f"""
+                SELECT DISTINCT c.* {from_clause}
+                WHERE {scope_where}
+                  AND c.reps > 0
+                  AND (
+                      (c.state IN (1, 3) AND c.next_review <= ?)
+                      OR ((c.state NOT IN (1, 3) OR c.state IS NULL)
+                          AND c.next_review <= ?)
+                  )
+                ORDER BY c.next_review ASC, c.id ASC
                 """,
-                (self.time.format_iso(day_start_utc),),
+                scope_params + (now_str, day_cutoff_str),
+            ).fetchall()
+
+            if allow_new:
+                future_type_filter = (
+                    "((c.reps > 0 AND c.state IN (1, 3)) "
+                    "OR (c.reps = 0 OR c.reps IS NULL))"
+                )
+            else:
+                future_type_filter = "(c.reps > 0 AND c.state IN (1, 3))"
+
+            next_due_row = conn.execute(
+                f"""
+                SELECT MIN(c.next_review) AS next_due {from_clause}
+                WHERE {scope_where}
+                  AND c.next_review > ? AND c.next_review <= ?
+                  AND {future_type_filter}
+                """,
+                scope_params + (now_str, day_cutoff_str),
+            ).fetchone()
+
+            selected_ids = [r["id"] for r in new_rows] + [r["id"] for r in due_rows]
+            deck_names_map, deck_ids_map = fetch_card_decks(conn, selected_ids)
+
+            next_due_dt = (
+                self.time.parse_iso(next_due_row["next_due"])
+                if next_due_row and next_due_row["next_due"]
+                else None
             )
-            learned_today = rows[0]["cnt"] if rows else 0
+            return new_rows, due_rows, deck_names_map, deck_ids_map, next_due_dt
 
-            remaining_new = max(0, limit_val - learned_today)
-            new_cards = sorted(new_cards, key=lambda c: (c.next_review, c.id))[
-                :remaining_new
-            ]
-
+        new_rows, due_rows, deck_names_map, deck_ids_map, next_due_dt = (
+            self.adapter.transaction(_tx)
+        )
+        new_cards = self._rows_to_card_rows(new_rows, deck_names_map, deck_ids_map)
+        due_cards = self._rows_to_card_rows(due_rows, deck_names_map, deck_ids_map)
         next_due_at_str = self.time.format_iso(next_due_dt) if next_due_dt else None
         return DueCards(
             new_cards=new_cards, due_cards=due_cards, next_due_at=next_due_at_str
         )
+
+    def get_today_cards(
+        self, only_exams: bool, now: datetime, daily_new_limit: int
+    ) -> DueCards:
+        now_str = self.time.format_iso(now)
+        day_cutoff_utc = self.time.day_cutoff_utc()
+        day_cutoff_str = self.time.format_iso(day_cutoff_utc)
+        limit_val = self._normalize_limit(daily_new_limit)
+
+        in_any_deck = "EXISTS (SELECT 1 FROM card_decks cd WHERE cd.card_id = c.id)"
+        in_exam_deck = (
+            "EXISTS (SELECT 1 FROM card_decks cd "
+            "JOIN active_exam_decks aed ON cd.deck_id = aed.deck_id "
+            "WHERE cd.card_id = c.id)"
+        )
+        scope_filter = in_exam_deck if only_exams else f"NOT {in_exam_deck}"
+
+        def _tx(conn):
+            remaining_scope: int | None = None
+            if limit_val > 0:
+                learned_today = self._get_learned_today_count(conn, day_cutoff_utc)
+                remaining_total = max(0, limit_val - learned_today)
+                if only_exams:
+                    remaining_scope = remaining_total
+                else:
+                    exam_new_row = conn.execute(
+                        f"""
+                        {_ACTIVE_EXAM_DECKS_CTE}
+                        SELECT COUNT(*) AS cnt FROM cards c
+                        WHERE {in_any_deck} AND {in_exam_deck}
+                          AND (c.reps = 0 OR c.reps IS NULL)
+                          AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
+                        """,
+                        (now_str, now_str, now_str),
+                    ).fetchone()
+                    exam_new_count = exam_new_row["cnt"] if exam_new_row else 0
+                    remaining_scope = max(0, remaining_total - exam_new_count)
+
+            allow_new = remaining_scope is None or remaining_scope > 0
+
+            if allow_new:
+                new_sql = f"""
+                    {_ACTIVE_EXAM_DECKS_CTE}
+                    SELECT c.* FROM cards c
+                    WHERE {in_any_deck} AND {scope_filter}
+                      AND (c.reps = 0 OR c.reps IS NULL)
+                      AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
+                    ORDER BY c.next_review ASC, c.id ASC
+                """
+                new_params: tuple = (now_str, now_str, now_str)
+                if remaining_scope is not None:
+                    new_sql += " LIMIT ?"
+                    new_params += (remaining_scope,)
+                new_rows = conn.execute(new_sql, new_params).fetchall()
+            else:
+                new_rows = []
+
+            due_rows = conn.execute(
+                f"""
+                {_ACTIVE_EXAM_DECKS_CTE}
+                SELECT c.* FROM cards c
+                WHERE {in_any_deck} AND {scope_filter}
+                  AND c.reps > 0
+                  AND (
+                      (c.state IN (1, 3) AND c.next_review <= ?)
+                      OR ((c.state NOT IN (1, 3) OR c.state IS NULL)
+                          AND c.next_review <= ?)
+                  )
+                ORDER BY c.next_review ASC, c.id ASC
+                """,
+                (now_str, now_str, now_str, day_cutoff_str),
+            ).fetchall()
+
+            if allow_new:
+                future_type_filter = (
+                    "((c.reps > 0 AND c.state IN (1, 3)) "
+                    "OR (c.reps = 0 OR c.reps IS NULL))"
+                )
+            else:
+                future_type_filter = "(c.reps > 0 AND c.state IN (1, 3))"
+
+            next_due_row = conn.execute(
+                f"""
+                {_ACTIVE_EXAM_DECKS_CTE}
+                SELECT MIN(c.next_review) AS next_due FROM cards c
+                WHERE {in_any_deck} AND {scope_filter}
+                  AND c.next_review > ? AND c.next_review <= ?
+                  AND {future_type_filter}
+                """,
+                (now_str, now_str, now_str, day_cutoff_str),
+            ).fetchone()
+
+            selected_ids = [r["id"] for r in new_rows] + [r["id"] for r in due_rows]
+            deck_names_map, deck_ids_map = fetch_card_decks(conn, selected_ids)
+
+            next_due_dt = (
+                self.time.parse_iso(next_due_row["next_due"])
+                if next_due_row and next_due_row["next_due"]
+                else None
+            )
+            return new_rows, due_rows, deck_names_map, deck_ids_map, next_due_dt
+
+        new_rows, due_rows, deck_names_map, deck_ids_map, next_due_dt = (
+            self.adapter.transaction(_tx)
+        )
+        new_cards = self._rows_to_card_rows(new_rows, deck_names_map, deck_ids_map)
+        due_cards = self._rows_to_card_rows(due_rows, deck_names_map, deck_ids_map)
+        next_due_at_str = self.time.format_iso(next_due_dt) if next_due_dt else None
+        return DueCards(
+            new_cards=new_cards, due_cards=due_cards, next_due_at=next_due_at_str
+        )
+
+    def get_today_summary_stats(
+        self, now: datetime, daily_new_limit: int
+    ) -> dict[str, int]:
+        now_str = self.time.format_iso(now)
+        day_cutoff_utc = self.time.day_cutoff_utc()
+        day_cutoff_str = self.time.format_iso(day_cutoff_utc)
+        limit_val = self._normalize_limit(daily_new_limit)
+
+        in_any_deck = "EXISTS (SELECT 1 FROM card_decks cd WHERE cd.card_id = c.id)"
+        in_exam_deck = (
+            "EXISTS (SELECT 1 FROM card_decks cd "
+            "JOIN active_exam_decks aed ON cd.deck_id = aed.deck_id "
+            "WHERE cd.card_id = c.id)"
+        )
+        ready_new = "(c.reps = 0 OR c.reps IS NULL) AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)"
+        is_due = (
+            "c.reps > 0 AND ((c.state IN (1, 3) AND c.next_review <= ?) "
+            "OR ((c.state NOT IN (1, 3) OR c.state IS NULL) AND c.next_review <= ?))"
+        )
+
+        def _tx(conn):
+            remaining_new: int | None = None
+            if limit_val > 0:
+                learned_today = self._get_learned_today_count(conn, day_cutoff_utc)
+                remaining_new = max(0, limit_val - learned_today)
+
+            row = conn.execute(
+                f"""
+                {_ACTIVE_EXAM_DECKS_CTE}
+                SELECT
+                    COALESCE(SUM(CASE WHEN {in_exam_deck} AND {ready_new} THEN 1 ELSE 0 END), 0) AS exam_new_raw,
+                    COALESCE(SUM(CASE WHEN NOT {in_exam_deck} AND {ready_new} THEN 1 ELSE 0 END), 0) AS general_new_raw,
+                    COALESCE(SUM(CASE WHEN {in_exam_deck} AND {is_due} THEN 1 ELSE 0 END), 0) AS exam_due_count,
+                    COALESCE(SUM(CASE WHEN NOT {in_exam_deck} AND {is_due} THEN 1 ELSE 0 END), 0) AS general_due_count
+                FROM cards c
+                WHERE {in_any_deck}
+                """,
+                (
+                    now_str,
+                    now_str,
+                    now_str,
+                    now_str,
+                    now_str,
+                    day_cutoff_str,
+                    now_str,
+                    day_cutoff_str,
+                ),
+            ).fetchone()
+            return row, remaining_new
+
+        row, remaining_new = self.adapter.transaction(_tx)
+        exam_new_raw = row["exam_new_raw"] if row else 0
+        general_new_raw = row["general_new_raw"] if row else 0
+        exam_due_count = row["exam_due_count"] if row else 0
+        general_due_count = row["general_due_count"] if row else 0
+
+        if remaining_new is not None:
+            exam_new_count = min(exam_new_raw, remaining_new)
+            general_new_count = min(
+                general_new_raw, max(0, remaining_new - exam_new_count)
+            )
+        else:
+            exam_new_count = exam_new_raw
+            general_new_count = general_new_raw
+
+        exam_total = exam_new_count + exam_due_count
+        general_total = general_new_count + general_due_count
+        return {
+            "exam_new_count": exam_new_count,
+            "exam_due_count": exam_due_count,
+            "exam_total": exam_total,
+            "general_new_count": general_new_count,
+            "general_due_count": general_due_count,
+            "general_total": general_total,
+            "today_total": exam_total + general_total,
+        }
 
     def process_expired(self, now: datetime) -> list[SchedulePlan]:
         def _tx(conn):
@@ -441,20 +622,13 @@ class ExamSchedulerImpl:
             expired = cur.execute(
                 "SELECT id FROM exams WHERE date <= ? AND processed = 0", (now_str,)
             ).fetchall()
-            all_plans = []
+            all_plans: list[SchedulePlan] = []
 
             for row in expired:
                 expired_id = row["id"]
 
                 expired_decks = cur.execute(
-                    """
-                    SELECT deck_id FROM exam_decks WHERE exam_id = ?
-                    UNION
-                    SELECT deck_id FROM deck_folders WHERE folder_id IN (
-                        SELECT folder_id FROM exam_folders WHERE exam_id = ?
-                    )
-                """,
-                    (expired_id, expired_id),
+                    EXAM_DECKS_SUBQUERY, (expired_id, expired_id)
                 ).fetchall()
                 expired_deck_ids = [d["deck_id"] for d in expired_decks]
 
@@ -473,29 +647,24 @@ class ExamSchedulerImpl:
                             break
                         u_id = u_row["id"]
                         u_decks = cur.execute(
-                            """
-                            SELECT deck_id FROM exam_decks WHERE exam_id = ?
-                            UNION
-                            SELECT deck_id FROM deck_folders WHERE folder_id IN (
-                                SELECT folder_id FROM exam_folders WHERE exam_id = ?
-                            )
-                        """,
-                            (u_id, u_id),
+                            EXAM_DECKS_SUBQUERY, (u_id, u_id)
                         ).fetchall()
                         u_deck_ids = [d["deck_id"] for d in u_decks]
 
                         overlap = [d for d in u_deck_ids if d in remaining_decks]
                         if overlap:
-                            # 找出屬於這些重疊牌組的卡片
-                            placeholders = ",".join("?" for _ in overlap)
-                            card_rows = cur.execute(
-                                f"""
-                                SELECT DISTINCT card_id FROM card_decks
-                                WHERE deck_id IN ({placeholders})
-                            """,
-                                tuple(overlap),
-                            ).fetchall()
-                            card_ids = [c["card_id"] for c in card_rows]
+                            card_id_set: set[int] = set()
+                            for batch in chunked(overlap):
+                                placeholders = ",".join("?" for _ in batch)
+                                card_rows = cur.execute(
+                                    f"""
+                                    SELECT DISTINCT card_id FROM card_decks
+                                    WHERE deck_id IN ({placeholders})
+                                    """,
+                                    tuple(batch),
+                                ).fetchall()
+                                card_id_set.update(c["card_id"] for c in card_rows)
+                            card_ids = sorted(card_id_set)
                             if card_ids:
                                 plans = self.distribute(u_id, card_ids, now, conn=conn)
                                 all_plans.extend(plans)
@@ -507,88 +676,116 @@ class ExamSchedulerImpl:
         return self.adapter.transaction(_tx)
 
     def get_all_exams(self) -> list[Exam]:
-        exams = self.adapter.execute("SELECT * FROM exams ORDER BY date ASC")
         now = self.time.now_utc()
-        exam_list = []
 
+        def _tx(conn):
+            exams = conn.execute("SELECT * FROM exams ORDER BY date ASC").fetchall()
+            if not exams:
+                return [], [], [], []
+            exam_deck_rows = conn.execute(
+                """
+                SELECT ed.exam_id, d.id, d.name
+                FROM exam_decks ed
+                JOIN decks d ON d.id = ed.deck_id
+                ORDER BY d.id
+                """
+            ).fetchall()
+            exam_folder_rows = conn.execute(
+                """
+                SELECT ef.exam_id, f.id, f.name
+                FROM exam_folders ef
+                JOIN folders f ON f.id = ef.folder_id
+                ORDER BY f.id
+                """
+            ).fetchall()
+            stats_rows = conn.execute(
+                """
+                SELECT exam_cards.exam_id,
+                       COUNT(*) AS total_cards,
+                       COALESCE(SUM(CASE WHEN c.reps > 0 THEN 1 ELSE 0 END), 0) AS learned_cards
+                FROM (
+                    SELECT ed.exam_id, cd.card_id
+                    FROM exam_decks ed
+                    JOIN card_decks cd ON cd.deck_id = ed.deck_id
+                    UNION
+                    SELECT ef.exam_id, cd.card_id
+                    FROM exam_folders ef
+                    JOIN deck_folders df ON df.folder_id = ef.folder_id
+                    JOIN card_decks cd ON cd.deck_id = df.deck_id
+                ) AS exam_cards
+                JOIN cards c ON c.id = exam_cards.card_id
+                GROUP BY exam_cards.exam_id
+                """
+            ).fetchall()
+            return exams, exam_deck_rows, exam_folder_rows, stats_rows
+
+        exams, exam_deck_rows, exam_folder_rows, stats_rows = self.adapter.transaction(
+            _tx
+        )
+
+        decks_by_exam: dict[int, list[DeckRow]] = {}
+        for d in exam_deck_rows:
+            decks_by_exam.setdefault(d["exam_id"], []).append(
+                DeckRow(id=d["id"], name=d["name"])
+            )
+
+        folders_by_exam: dict[int, list[FolderWithDecks]] = {}
+        for f in exam_folder_rows:
+            folders_by_exam.setdefault(f["exam_id"], []).append(
+                FolderWithDecks(id=f["id"], name=f["name"], decks=[])
+            )
+
+        stats_by_exam = {
+            s["exam_id"]: (s["total_cards"], s["learned_cards"]) for s in stats_rows
+        }
+
+        exam_list: list[Exam] = []
         for e in exams:
-            e_dict = dict(e)
             exam_id = e["id"]
+            total_cards, learned_cards = stats_by_exam.get(exam_id, (0, 0))
 
-            decks = self.adapter.execute(
-                """
-                SELECT d.id, d.name FROM decks d
-                JOIN exam_decks ed ON d.id = ed.deck_id
-                WHERE ed.exam_id = ?
-            """,
-                (exam_id,),
-            )
-            e_dict["decks"] = [DeckRow(**dict(d)) for d in decks]
-
-            folders = self.adapter.execute(
-                """
-                SELECT f.id, f.name FROM folders f
-                JOIN exam_folders ef ON f.id = ef.folder_id
-                WHERE ef.exam_id = ?
-            """,
-                (exam_id,),
-            )
-            e_dict["folders"] = [
-                FolderWithDecks(id=f["id"], name=f["name"], decks=[]) for f in folders
-            ]
-
-            cards = self.adapter.execute(
-                """
-                SELECT c.id, c.reps, c.next_review FROM cards c
-                WHERE c.id IN (
-                    SELECT cd.card_id FROM card_decks cd
-                    WHERE cd.deck_id IN (
-                        SELECT deck_id FROM exam_decks WHERE exam_id = ?
-                        UNION
-                        SELECT deck_id FROM deck_folders WHERE folder_id IN (
-                            SELECT folder_id FROM exam_folders WHERE exam_id = ?
-                        )
-                    )
-                )
-            """,
-                (exam_id, exam_id),
-            )
-
-            total_cards = len(cards)
-            learned_cards = sum(1 for c in cards if (c["reps"] or 0) > 0)
-
-            e_dict["total_cards"] = total_cards
-            e_dict["learned_cards"] = learned_cards
-            e_dict["progress_percent"] = (
-                int((learned_cards / total_cards * 100)) if total_cards > 0 else 0
-            )
-
-            exam_date = self.time.parse_iso(e["date"])
-            if not exam_date:
-                exam_date = now
-            e_dict["date"] = exam_date
-            e_dict["processed"] = bool(e["processed"])
-
+            exam_date = self.time.parse_iso(e["date"]) or now
             delta = exam_date - now
-            e_dict["days_remaining"] = delta.days
-            e_dict["seconds_remaining"] = int(delta.total_seconds())
-
             if delta.total_seconds() <= 0:
-                e_dict["countdown_str"] = "已結束"
-                e_dict["is_expired"] = True
+                countdown_str = "已結束"
+                is_expired = True
             else:
-                e_dict["is_expired"] = False
+                is_expired = False
                 days = delta.days
                 hours = int((delta.total_seconds() % 86400) // 3600)
                 if days > 0:
-                    e_dict["countdown_str"] = f"剩餘 {days} 天 {hours} 小時"
+                    countdown_str = f"剩餘 {days} 天 {hours} 小時"
                 else:
                     minutes = int((delta.total_seconds() % 3600) // 60)
-                    e_dict["countdown_str"] = f"剩餘 {hours} 小時 {minutes} 分鐘"
+                    countdown_str = f"剩餘 {hours} 小時 {minutes} 分鐘"
 
-            exam_list.append(Exam(**e_dict))
+            exam_list.append(
+                Exam(
+                    id=exam_id,
+                    name=e["name"],
+                    date=exam_date,
+                    processed=bool(e["processed"]),
+                    decks=decks_by_exam.get(exam_id, []),
+                    folders=folders_by_exam.get(exam_id, []),
+                    total_cards=total_cards,
+                    learned_cards=learned_cards,
+                    progress_percent=(
+                        int((learned_cards / total_cards * 100))
+                        if total_cards > 0
+                        else 0
+                    ),
+                    days_remaining=delta.days,
+                    seconds_remaining=int(delta.total_seconds()),
+                    countdown_str=countdown_str,
+                    is_expired=is_expired,
+                )
+            )
 
         return exam_list
+
+    def get_exam_name(self, exam_id: int) -> str | None:
+        rows = self.adapter.execute("SELECT name FROM exams WHERE id = ?", (exam_id,))
+        return rows[0]["name"] if rows else None
 
     def create_exam(
         self,
@@ -597,9 +794,11 @@ class ExamSchedulerImpl:
         deck_ids: list[int] | None = None,
         folder_ids: list[int] | None = None,
     ) -> int:
-        utc_dt = self._parse_user_datetime(date_str)
+        utc_dt = self.parse_user_datetime(date_str)
         if not utc_dt:
             raise ValueError("無效的考試日期與時間格式")
+
+        now = self.time.now_utc()
 
         def _tx(conn):
             cur = conn.cursor()
@@ -611,28 +810,26 @@ class ExamSchedulerImpl:
             )
             exam_id = cur.lastrowid
 
-            if deck_ids:
-                for did in deck_ids:
-                    cur.execute(
-                        "INSERT INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
-                        (exam_id, did),
+            try:
+                if deck_ids:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
+                        [(exam_id, did) for did in deck_ids],
                     )
-            if folder_ids:
-                for fid in folder_ids:
-                    cur.execute(
-                        "INSERT INTO exam_folders (exam_id, folder_id) VALUES (?, ?)",
-                        (exam_id, fid),
+                if folder_ids:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO exam_folders (exam_id, folder_id) VALUES (?, ?)",
+                        [(exam_id, fid) for fid in folder_ids],
                     )
+            except sqlite3.IntegrityError:
+                raise ValueError("所選牌組或資料夾不存在或已被刪除！")
+
+            self.distribute(exam_id, None, now, conn=conn)
             return exam_id
 
-        exam_id = self.adapter.transaction(_tx)
+        return self.adapter.transaction(_tx)
 
-        # Distribute cards for the new exam
-        self.distribute(exam_id, None, self.time.now_utc())
-
-        return exam_id
-
-    def _parse_user_datetime(self, text: str) -> datetime | None:
+    def parse_user_datetime(self, text: str) -> datetime | None:
         """Interpret date-only user input as midnight in UTC+8."""
         try:
             if len(text.strip()) == 10:
@@ -644,32 +841,52 @@ class ExamSchedulerImpl:
             return None
         return self.time.parse_iso(text)
 
+    def _parse_user_datetime(self, text: str) -> datetime | None:
+        return self.parse_user_datetime(text)
+
     def delete_exam(self, exam_id: int) -> None:
         def _tx(conn):
             conn.execute("DELETE FROM exams WHERE id = ?", (exam_id,))
 
         self.adapter.transaction(_tx)
 
-    def import_exams_csv(self, csv_text: str) -> int:
+    def import_exams_csv_detailed(self, csv_text: str) -> tuple[int, list[str]]:
         if not csv_text or not csv_text.strip():
-            return 0
+            return 0, []
 
-        # 限制大小
-        if len(csv_text) > 1024 * 1024:
-            raise ValueError("CSV 內容過大（最大 1MB）")
+        if len(csv_text) > self.CSV_MAX_SIZE:
+            raise ValueError(f"CSV 內容過大（最大 {self.CSV_MAX_SIZE // 1024}KB）")
+
+        stripped = csv_text.strip()
+        lines = stripped.split("\n")
+        if len(lines) > self.CSV_MAX_ROWS:
+            raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
 
         imported_exam_ids: set[int] = set()
+        skipped_reasons: list[str] = []
 
         def _tx(conn):
             cur = conn.cursor()
             try:
-                reader = csv.reader(io.StringIO(csv_text.strip()))
+                reader = csv.reader(io.StringIO(stripped))
             except csv.Error as e:
                 raise ValueError(f"CSV 格式解析失敗：{str(e)}")
 
+            deck_map = {
+                r["name"]: r["id"]
+                for r in cur.execute("SELECT id, name FROM decks").fetchall()
+            }
+            folder_map = {
+                r["name"]: r["id"]
+                for r in cur.execute("SELECT id, name FROM folders").fetchall()
+            }
+
             imported_count = 0
+            now = self.time.now_utc()
+
             for row_num, row in enumerate(reader, 1):
                 if not row or len(row) < 4:
+                    skipped_reasons.append(f"第 {row_num} 行欄位不足")
                     continue
 
                 name = row[0].strip()[:500]
@@ -678,29 +895,39 @@ class ExamSchedulerImpl:
                 scope_name = row[3].strip()
 
                 if not name or not date_str or not scope_name:
+                    skipped_reasons.append(f"第 {row_num} 行包含空欄位")
                     continue
 
                 deck_ids = []
                 folder_ids = []
 
                 if scope_type == "deck":
-                    deck = cur.execute(
-                        "SELECT id FROM decks WHERE name = ?", (scope_name,)
-                    ).fetchone()
-                    if deck:
-                        deck_ids.append(deck["id"])
+                    did = deck_map.get(scope_name)
+                    if did is not None:
+                        deck_ids.append(did)
+                    else:
+                        skipped_reasons.append(
+                            f"第 {row_num} 行找不到牌組「{scope_name}」"
+                        )
+                        continue
                 elif scope_type == "folder":
-                    folder = cur.execute(
-                        "SELECT id FROM folders WHERE name = ?", (scope_name,)
-                    ).fetchone()
-                    if folder:
-                        folder_ids.append(folder["id"])
-
-                if not deck_ids and not folder_ids:
+                    fid = folder_map.get(scope_name)
+                    if fid is not None:
+                        folder_ids.append(fid)
+                    else:
+                        skipped_reasons.append(
+                            f"第 {row_num} 行找不到資料夾「{scope_name}」"
+                        )
+                        continue
+                else:
+                    skipped_reasons.append(
+                        f"第 {row_num} 行範圍類型無效「{scope_type}」"
+                    )
                     continue
 
-                utc_dt = self._parse_user_datetime(date_str)
+                utc_dt = self.parse_user_datetime(date_str)
                 if not utc_dt:
+                    skipped_reasons.append(f"第 {row_num} 行日期格式無效「{date_str}」")
                     continue
                 date_formatted = self.time.format_iso(utc_dt)
 
@@ -711,54 +938,42 @@ class ExamSchedulerImpl:
 
                 if existing:
                     exam_id = existing["id"]
-                    if deck_ids:
-                        for did in deck_ids:
-                            link = cur.execute(
-                                "SELECT 1 FROM exam_decks WHERE exam_id = ? AND deck_id = ?",
-                                (exam_id, did),
-                            ).fetchone()
-                            if not link:
-                                cur.execute(
-                                    "INSERT INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
-                                    (exam_id, did),
-                                )
-                    if folder_ids:
-                        for fid in folder_ids:
-                            link = cur.execute(
-                                "SELECT 1 FROM exam_folders WHERE exam_id = ? AND folder_id = ?",
-                                (exam_id, fid),
-                            ).fetchone()
-                            if not link:
-                                cur.execute(
-                                    "INSERT INTO exam_folders (exam_id, folder_id) VALUES (?, ?)",
-                                    (exam_id, fid),
-                                )
                 else:
                     cur.execute(
                         "INSERT INTO exams (name, date) VALUES (?, ?)",
                         (name, date_formatted),
                     )
                     exam_id = cur.lastrowid
-                    if deck_ids:
-                        for did in deck_ids:
-                            cur.execute(
-                                "INSERT INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
-                                (exam_id, did),
-                            )
-                    if folder_ids:
-                        for fid in folder_ids:
-                            cur.execute(
-                                "INSERT INTO exam_folders (exam_id, folder_id) VALUES (?, ?)",
-                                (exam_id, fid),
-                            )
+
+                if deck_ids:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
+                        [(exam_id, did) for did in deck_ids],
+                    )
+                if folder_ids:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO exam_folders (exam_id, folder_id) VALUES (?, ?)",
+                        [(exam_id, fid) for fid in folder_ids],
+                    )
 
                 imported_exam_ids.add(exam_id)
                 imported_count += 1
 
             if imported_count > 0:
                 for eid in imported_exam_ids:
-                    self.distribute(eid, None, self.time.now_utc(), conn=conn)
+                    self.distribute(eid, None, now, conn=conn)
 
             return imported_count
 
-        return self.adapter.transaction(_tx)
+        count = self.adapter.transaction(_tx)
+        if skipped_reasons:
+            logger.warning(
+                "匯入考試 CSV 略過 %d 行：%s",
+                len(skipped_reasons),
+                "; ".join(skipped_reasons[:10]),
+            )
+        return count, skipped_reasons
+
+    def import_exams_csv(self, csv_text: str) -> int:
+        count, _ = self.import_exams_csv_detailed(csv_text)
+        return count

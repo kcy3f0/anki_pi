@@ -25,6 +25,8 @@ class SqliteAdapter:
         conn = sqlite3.connect(self.path, timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        conn.execute("PRAGMA temp_store = MEMORY;")
         return conn
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
@@ -54,6 +56,3 @@ class SqliteAdapter:
                 return fn(conn)
         finally:
             conn.close()
-
-    def last_row_id(self) -> int:
-        raise NotImplementedError("Use conn.lastrow_id inside transaction(fn)")

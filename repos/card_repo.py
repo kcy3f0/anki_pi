@@ -3,8 +3,15 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import sqlite3
 from datetime import datetime, timedelta
-from typing import List, Tuple, Any, Dict
+from typing import List, Tuple, Any
+from adapters.sql_helpers import (
+    EXAM_DECKS_SUBQUERY,
+    chunked,
+    escape_like,
+    fetch_card_decks,
+)
 from domain.protocols import DatabaseAdapter, CardScope, TimeProvider
 from domain.models import CardRow, CardState, ScheduledReview, DailyNewLimitReached
 
@@ -27,25 +34,26 @@ class CardRepoImpl:
             raise ValueError(f"正面最多 {self.FIELD_MAX_LENGTH} 個字元，請縮短後再試。")
         return front
 
+    @staticmethod
+    def _merged_card_type(existing_type: str | None, incoming_type: str) -> str:
+        if existing_type == "spell" or incoming_type == "spell":
+            return "spell"
+        return existing_type or "recognize"
+
     def get_by_id(self, card_id: int) -> CardRow | None:
-        rows = self.adapter.execute("SELECT * FROM cards WHERE id = ?", (card_id,))
-        if not rows:
-            return None
-        row = rows[0]
-        deck_rows = self.adapter.execute(
-            """
-            SELECT d.name FROM decks d
-            JOIN card_decks cd ON d.id = cd.deck_id
-            WHERE cd.card_id = ?
-        """,
-            (card_id,),
-        )
-        row["deck_names"] = [d["name"] for d in deck_rows]
-        deck_links = self.adapter.execute(
-            "SELECT deck_id FROM card_decks WHERE card_id = ?", (card_id,)
-        )
-        row["deck_ids"] = [d["deck_id"] for d in deck_links]
-        return CardRow(**row)
+        def _tx(conn):
+            row = conn.execute(
+                "SELECT * FROM cards WHERE id = ?", (card_id,)
+            ).fetchone()
+            if not row:
+                return None
+            deck_names_map, deck_ids_map = fetch_card_decks(conn, [card_id])
+            c_dict = dict(row)
+            c_dict["deck_names"] = deck_names_map.get(card_id, [])
+            c_dict["deck_ids"] = deck_ids_map.get(card_id, [])
+            return CardRow(**c_dict)
+
+        return self.adapter.transaction(_tx)
 
     def list(
         self, scope: CardScope, search: str = "", page: int = 1, limit: int = 50
@@ -55,92 +63,52 @@ class CardRepoImpl:
         offset = (page - 1) * limit
 
         params: list[Any] = []
+        distinct = False
         if scope.get("deck_id"):
-            query = "SELECT c.* FROM cards c JOIN card_decks cd ON c.id = cd.card_id WHERE cd.deck_id = ?"
-            params = [scope["deck_id"]]
-            if search:
-                query += " AND (c.front LIKE ? OR c.back LIKE ?)"
-                params.extend([f"%{search}%", f"%{search}%"])
+            from_clause = "FROM cards c JOIN card_decks cd ON c.id = cd.card_id"
+            where_parts = ["cd.deck_id = ?"]
+            params.append(scope["deck_id"])
         elif scope.get("folder_id"):
-            query = """
-                SELECT DISTINCT c.* FROM cards c
-                JOIN card_decks cd ON c.id = cd.card_id
-                JOIN deck_folders df ON cd.deck_id = df.deck_id
-                WHERE df.folder_id = ?
-            """
-            params = [scope["folder_id"]]
-            if search:
-                query += " AND (c.front LIKE ? OR c.back LIKE ?)"
-                params.extend([f"%{search}%", f"%{search}%"])
+            distinct = True
+            from_clause = (
+                "FROM cards c "
+                "JOIN card_decks cd ON c.id = cd.card_id "
+                "JOIN deck_folders df ON cd.deck_id = df.deck_id"
+            )
+            where_parts = ["df.folder_id = ?"]
+            params.append(scope["folder_id"])
         elif scope.get("exam_id"):
-            query = """
-                SELECT DISTINCT c.* FROM cards c
-                JOIN card_decks cd ON c.id = cd.card_id
-                WHERE cd.deck_id IN (
-                    SELECT deck_id FROM exam_decks WHERE exam_id = ?
-                    UNION
-                    SELECT deck_id FROM deck_folders WHERE folder_id IN (
-                        SELECT folder_id FROM exam_folders WHERE exam_id = ?
-                    )
-                )
-            """
-            params = [scope["exam_id"], scope["exam_id"]]
-            if search:
-                query += " AND (c.front LIKE ? OR c.back LIKE ?)"
-                params.extend([f"%{search}%", f"%{search}%"])
+            distinct = True
+            from_clause = "FROM cards c JOIN card_decks cd ON c.id = cd.card_id"
+            where_parts = [f"cd.deck_id IN ({EXAM_DECKS_SUBQUERY})"]
+            params.extend([scope["exam_id"], scope["exam_id"]])
         else:
-            query = "SELECT c.* FROM cards c"
-            params = []
-            if search:
-                query += " WHERE c.front LIKE ? OR c.back LIKE ?"
-                params.extend([f"%{search}%", f"%{search}%"])
+            from_clause = "FROM cards c"
+            where_parts = []
 
-        count_query = query.replace("SELECT c.*", "SELECT COUNT(*)", 1).replace(
-            "SELECT DISTINCT c.*", "SELECT COUNT(DISTINCT c.id)", 1
-        )
-        total = (
-            self.adapter.execute(count_query, tuple(params))[0]["COUNT(*)"]
-            if "COUNT(*)" in count_query
-            else self.adapter.execute(count_query, tuple(params))[0].get(
-                "COUNT(DISTINCT c.id)", 0
+        if search:
+            escaped = f"%{escape_like(search)}%"
+            where_parts.append(
+                "(c.front LIKE ? ESCAPE '\\' OR c.back LIKE ? ESCAPE '\\')"
             )
-        )
+            params.extend([escaped, escaped])
 
-        query += " ORDER BY c.id DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
+        where_sql = f" WHERE {' AND '.join(where_parts)}" if where_parts else ""
+        count_expr = "COUNT(DISTINCT c.id)" if distinct else "COUNT(*)"
+        select_prefix = "SELECT DISTINCT c.*" if distinct else "SELECT c.*"
 
-        cards = self.adapter.execute(query, tuple(params))
+        count_query = f"SELECT {count_expr} AS total {from_clause}{where_sql}"
+        list_query = f"{select_prefix} {from_clause}{where_sql} ORDER BY c.id DESC LIMIT ? OFFSET ?"
 
-        # 批次查詢所有卡片的 deck 資訊，避免 N+1 查詢問題
-        card_ids = [c["id"] for c in cards]
-        deck_names_map: Dict[int, List[str]] = {}
-        deck_ids_map: Dict[int, List[int]] = {}
+        def _tx(conn):
+            total_row = conn.execute(count_query, tuple(params)).fetchone()
+            total = total_row["total"] if total_row else 0
+            cards = conn.execute(list_query, tuple(params + [limit, offset])).fetchall()
+            card_ids = [c["id"] for c in cards]
+            deck_names_map, deck_ids_map = fetch_card_decks(conn, card_ids)
+            return cards, total, deck_names_map, deck_ids_map
 
-        if card_ids:
-            placeholders = ",".join("?" for _ in card_ids)
-            # 查詢 deck names
-            deck_rows = self.adapter.execute(
-                f"""
-                SELECT cd.card_id, d.name
-                FROM decks d
-                JOIN card_decks cd ON d.id = cd.deck_id
-                WHERE cd.card_id IN ({placeholders})
-            """,
-                tuple(card_ids),
-            )
-            for row in deck_rows:
-                deck_names_map.setdefault(row["card_id"], []).append(row["name"])
-
-            # 查詢 deck ids
-            deck_links = self.adapter.execute(
-                f"""
-                SELECT card_id, deck_id FROM card_decks
-                WHERE card_id IN ({placeholders})
-            """,
-                tuple(card_ids),
-            )
-            for row in deck_links:
-                deck_ids_map.setdefault(row["card_id"], []).append(row["deck_id"])
+        cards, total, deck_names_map, deck_ids_map = self.adapter.transaction(_tx)
 
         card_list = []
         for c in cards:
@@ -155,23 +123,22 @@ class CardRepoImpl:
         self, front: str, back: str, card_type: str, deck_ids: List[int]
     ) -> Tuple[int, bool]:
         front_stripped = self._validate_front(front)
+        if not front_stripped:
+            raise ValueError("正面不能為空。")
         back_stripped = back.strip()
+        ct = card_type if card_type in ("recognize", "spell") else "recognize"
 
         def _tx(conn):
             cur = conn.cursor()
-
             existing = cur.execute(
-                "SELECT * FROM cards WHERE front = ?", (front_stripped,)
+                "SELECT id, back, card_type FROM cards WHERE front = ?",
+                (front_stripped,),
             ).fetchone()
             now_str = self.time.format_iso(self.time.now_utc())
 
             if existing:
                 merged_back = existing["back"] + "\n\n" + back_stripped
-                new_type = (
-                    "spell"
-                    if (existing["card_type"] == "spell" or card_type == "spell")
-                    else (existing["card_type"] or "recognize")
-                )
+                new_type = self._merged_card_type(existing["card_type"], ct)
                 cur.execute(
                     "UPDATE cards SET back = ?, card_type = ? WHERE id = ?",
                     (merged_back, new_type, existing["id"]),
@@ -183,7 +150,7 @@ class CardRepoImpl:
                     """
                     INSERT INTO cards (front, back, next_review, state, step, stability, difficulty, last_review, reps, lapses, card_type)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
+                    """,
                     (
                         front_stripped,
                         back_stripped,
@@ -195,21 +162,20 @@ class CardRepoImpl:
                         None,
                         0,
                         0,
-                        card_type,
+                        ct,
                     ),
                 )
                 card_id = cur.lastrowid
                 merged = False
 
-            for did in deck_ids:
-                if not cur.execute(
-                    "SELECT 1 FROM card_decks WHERE card_id = ? AND deck_id = ?",
-                    (card_id, did),
-                ).fetchone():
-                    cur.execute(
-                        "INSERT INTO card_decks (card_id, deck_id) VALUES (?, ?)",
-                        (card_id, did),
+            if deck_ids:
+                try:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO card_decks (card_id, deck_id) VALUES (?, ?)",
+                        [(card_id, did) for did in deck_ids],
                     )
+                except sqlite3.IntegrityError:
+                    raise ValueError("所選牌組不存在或已被刪除！")
             return card_id, merged
 
         return self.adapter.transaction(_tx)
@@ -217,27 +183,45 @@ class CardRepoImpl:
     def update(
         self, card_id: int, front: str, back: str, card_type: str, deck_ids: List[int]
     ) -> None:
-        front = self._validate_front(front)
+        front_stripped = self._validate_front(front)
+        if not front_stripped:
+            raise ValueError("正面不能為空。")
+        ct = card_type if card_type in ("recognize", "spell") else "recognize"
 
         def _tx(conn):
             cur = conn.cursor()
+            conflict = cur.execute(
+                "SELECT id FROM cards WHERE front = ? AND id != ?",
+                (front_stripped, card_id),
+            ).fetchone()
+            if conflict:
+                raise ValueError(
+                    f"單字「{front_stripped}」已存在於其他卡片中，無法使用重複正面。"
+                )
+
             cur.execute(
                 """
                 UPDATE cards SET front = ?, back = ?, card_type = ? WHERE id = ?
-            """,
+                """,
                 (
-                    front,
+                    front_stripped,
                     back.strip(),
-                    card_type,
+                    ct,
                     card_id,
                 ),
             )
+            if cur.rowcount == 0:
+                raise ValueError("找不到該記憶卡！")
+
             cur.execute("DELETE FROM card_decks WHERE card_id = ?", (card_id,))
-            for did in deck_ids:
-                cur.execute(
-                    "INSERT INTO card_decks (card_id, deck_id) VALUES (?, ?)",
-                    (card_id, did),
-                )
+            if deck_ids:
+                try:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO card_decks (card_id, deck_id) VALUES (?, ?)",
+                        [(card_id, did) for did in deck_ids],
+                    )
+                except sqlite3.IntegrityError:
+                    raise ValueError("所選牌組不存在或已被刪除！")
 
         self.adapter.transaction(_tx)
 
@@ -251,80 +235,99 @@ class CardRepoImpl:
     def import_csv(
         self, csv_text: str, deck_ids: List[int], card_type: str
     ) -> Tuple[int, int]:
-        ct = card_type
-        if ct not in ["recognize", "spell"]:
-            ct = "recognize"
+        ct = card_type if card_type in ("recognize", "spell") else "recognize"
 
-        # 驗證輸入大小
         if len(csv_text) > self.CSV_MAX_SIZE:
             raise ValueError(f"CSV 內容過大（最大 {self.CSV_MAX_SIZE // 1024}KB）")
 
+        stripped = csv_text.strip()
+        if not stripped:
+            return 0, 0
+
+        lines = stripped.split("\n")
+        if len(lines) > self.CSV_MAX_ROWS:
+            raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
+
+        try:
+            reader = csv.reader(io.StringIO(stripped))
+            parsed_rows: list[tuple[str, str]] = []
+            for row in reader:
+                if not row or len(row) < 2:
+                    continue
+                front = self._validate_front(row[0])
+                back = row[1].strip()
+                if not front or not back:
+                    continue
+                parsed_rows.append((front, back))
+        except csv.Error as e:
+            raise ValueError(f"CSV 格式解析失敗：{str(e)}")
+
+        if not parsed_rows:
+            return 0, 0
+
+        unique_fronts = list(dict.fromkeys(front for front, _ in parsed_rows))
+
         def _tx(conn):
             cur = conn.cursor()
-            try:
-                lines = csv_text.strip().split("\n")
-                if len(lines) > self.CSV_MAX_ROWS:
-                    raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
-
-                reader = csv.reader(io.StringIO(csv_text.strip()))
-            except csv.Error as e:
-                raise ValueError(f"CSV 格式解析失敗：{str(e)}")
+            existing_map: dict[str, dict[str, Any]] = {}
+            for batch in chunked(unique_fronts):
+                placeholders = ",".join("?" for _ in batch)
+                rows = cur.execute(
+                    f"SELECT id, front, back, card_type FROM cards WHERE front IN ({placeholders})",
+                    tuple(batch),
+                ).fetchall()
+                for row in rows:
+                    existing_map[row["front"]] = {
+                        "id": row["id"],
+                        "back": row["back"],
+                        "card_type": row["card_type"],
+                    }
 
             imported_count = 0
             merged_count = 0
             now_str = self.time.format_iso(self.time.now_utc())
+            touched_card_ids: set[int] = set()
 
-            for row_num, row in enumerate(reader, 1):
-                try:
-                    if not row or len(row) < 2:
-                        continue
-                    front = self._validate_front(row[0])
-                    back = row[1].strip()
-                    if not front or not back:
-                        continue
-
-                    existing = cur.execute(
-                        "SELECT * FROM cards WHERE front = ?", (front,)
-                    ).fetchone()
-                    if existing:
-                        merged_back = existing["back"] + "\n\n" + back
-                        new_card_type = (
-                            "spell"
-                            if (existing["card_type"] == "spell" or ct == "spell")
-                            else (existing["card_type"] or "recognize")
-                        )
-                        cur.execute(
-                            "UPDATE cards SET back = ?, card_type = ? WHERE id = ?",
-                            (
-                                merged_back,
-                                new_card_type,
-                                existing["id"],
-                            ),
-                        )
-                        card_id = existing["id"]
-                        merged_count += 1
-                    else:
-                        cur.execute(
-                            """
-                            INSERT INTO cards (front, back, next_review, state, step, stability, difficulty, last_review, reps, lapses, card_type)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            for front, back in parsed_rows:
+                existing = existing_map.get(front)
+                if existing:
+                    merged_back = existing["back"] + "\n\n" + back
+                    new_card_type = self._merged_card_type(existing["card_type"], ct)
+                    cur.execute(
+                        "UPDATE cards SET back = ?, card_type = ? WHERE id = ?",
+                        (merged_back, new_card_type, existing["id"]),
+                    )
+                    existing["back"] = merged_back
+                    existing["card_type"] = new_card_type
+                    card_id = existing["id"]
+                    merged_count += 1
+                else:
+                    cur.execute(
+                        """
+                        INSERT INTO cards (front, back, next_review, state, step, stability, difficulty, last_review, reps, lapses, card_type)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
-                            (front, back, now_str, 0, 0, None, None, None, 0, 0, ct),
-                        )
-                        card_id = cur.lastrowid
-                        imported_count += 1
+                        (front, back, now_str, 0, 0, None, None, None, 0, 0, ct),
+                    )
+                    card_id = cur.lastrowid
+                    existing_map[front] = {
+                        "id": card_id,
+                        "back": back,
+                        "card_type": ct,
+                    }
+                    imported_count += 1
 
-                    for did in deck_ids:
-                        if not cur.execute(
-                            "SELECT 1 FROM card_decks WHERE card_id = ? AND deck_id = ?",
-                            (card_id, did),
-                        ).fetchone():
-                            cur.execute(
-                                "INSERT INTO card_decks (card_id, deck_id) VALUES (?, ?)",
-                                (card_id, did),
-                            )
-                except IndexError:
-                    raise ValueError(f"CSV 第 {row_num} 行缺少必要的欄位！")
+                touched_card_ids.add(card_id)
+
+            if deck_ids and touched_card_ids:
+                links = [(cid, did) for cid in touched_card_ids for did in deck_ids]
+                try:
+                    cur.executemany(
+                        "INSERT OR IGNORE INTO card_decks (card_id, deck_id) VALUES (?, ?)",
+                        links,
+                    )
+                except sqlite3.IntegrityError:
+                    raise ValueError("所選牌組不存在或已被刪除！")
 
             return imported_count, merged_count
 
@@ -349,50 +352,19 @@ class CardRepoImpl:
             lapses=r["lapses"] or 0,
         )
 
-    def save_review(
-        self, card_id: int, review: ScheduledReview, reps: int, lapses: int
-    ) -> None:
-        def _tx(conn):
-            cur = conn.cursor()
-            cur.execute(
-                """
-                UPDATE cards
-                SET state = ?, step = ?, stability = ?, difficulty = ?, last_review = ?, next_review = ?, reps = ?, lapses = ?
-                WHERE id = ?
+    def get_review_request(self, request_id: str) -> tuple[int, str] | None:
+        rows = self.adapter.execute(
+            """
+            SELECT rr.card_id, c.next_review
+            FROM review_requests rr
+            JOIN cards c ON c.id = rr.card_id
+            WHERE rr.request_id = ?
             """,
-                (
-                    review.state,
-                    review.step,
-                    review.stability,
-                    review.difficulty,
-                    self.time.format_iso(review.last_review),
-                    self.time.format_iso(review.next_review),
-                    reps,
-                    lapses,
-                    card_id,
-                ),
-            )
-
-        self.adapter.transaction(_tx)
-
-    def save_revlog(
-        self,
-        card_id: int,
-        review_time: datetime,
-        rating: int,
-        state: int,
-        duration: int,
-    ) -> None:
-        def _tx(conn):
-            conn.execute(
-                """
-                INSERT INTO revlog (card_id, review_time, review_rating, review_state, review_duration)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (card_id, self.time.format_iso(review_time), rating, state, duration),
-            )
-
-        self.adapter.transaction(_tx)
+            (request_id,),
+        )
+        if not rows:
+            return None
+        return rows[0]["card_id"], rows[0]["next_review"]
 
     def save_review_with_log(
         self,
@@ -421,6 +393,12 @@ class CardRepoImpl:
                     (request_id, card_id, self.time.format_iso(review_time)),
                 )
                 if cursor.rowcount == 0:
+                    existing_req = conn.execute(
+                        "SELECT card_id FROM review_requests WHERE request_id = ?",
+                        (request_id,),
+                    ).fetchone()
+                    if existing_req and existing_req["card_id"] != card_id:
+                        raise ValueError("request_id 已被其他卡片使用。")
                     return False
             current = conn.execute(
                 "SELECT reps FROM cards WHERE id=?", (card_id,)

@@ -132,6 +132,111 @@ class ReportRegressionTests(unittest.TestCase):
         self.assertEqual(self.settings.get("committed"), "value")
         self.assertIsNone(self.settings.get("later"))
 
+    def test_fsrc_scheduler_is_stateless_and_rejects_non_finite_weights(self):
+        scheduler = FsrcSchedulerImpl()
+        for bad_weight in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                scheduler.validate_parameters((bad_weight,) + (1.0,) * 20)
+
+        card = CardState(
+            1, 2, 0, 5.0, 4.0, self.now - timedelta(days=2), self.now, 1, 0
+        )
+        custom_weights = (
+            0.40255,
+            1.18385,
+            3.173,
+            15.69105,
+            7.1949,
+            0.5345,
+            1.4604,
+            0.0046,
+            1.54575,
+            0.1192,
+            1.01925,
+            1.9395,
+            0.11,
+            0.29605,
+            2.2698,
+            0.2315,
+            2.9898,
+            0.51655,
+            0.6621,
+            0.5,
+            0.2,
+        )
+        default_res = scheduler.review(card, 3, self.now, 0.9, parameters=None)
+        custom_res = scheduler.review(card, 3, self.now, 0.9, parameters=custom_weights)
+        after_res = scheduler.review(card, 3, self.now, 0.9, parameters=None)
+        self.assertAlmostEqual(default_res.stability, after_res.stability, places=6)
+        self.assertAlmostEqual(default_res.difficulty, after_res.difficulty, places=6)
+        self.assertNotAlmostEqual(custom_res.stability, after_res.stability, places=4)
+        self.assertFalse(hasattr(scheduler, "_parameters"))
+
+    def test_card_update_rejects_duplicate_front_and_escapes_like_wildcards(self):
+        c1, _ = self.cards.add("100% pass", "meaning 1", "recognize", [self.deck])
+        c2, _ = self.cards.add("1000 pass", "meaning 2", "recognize", [self.deck])
+        with self.assertRaises(ValueError):
+            self.cards.update(c2, "100% pass", "changed", "recognize", [self.deck])
+        rows, total = self.cards.list({"deck_id": self.deck}, search="100%")
+        self.assertEqual(total, 1)
+        self.assertEqual([r.id for r in rows], [c1])
+
+    def test_next_due_at_excludes_future_new_cards_when_daily_limit_exhausted(self):
+        c1, _ = self.cards.add("done-today", "back", "recognize", [self.deck])
+        c2, _ = self.cards.add("future-new", "back", "recognize", [self.deck])
+        self.adapter.execute(
+            "INSERT INTO revlog(card_id, review_time, review_rating, review_state) VALUES (?, ?, 3, 0)",
+            (c1, self.now.isoformat()),
+        )
+        self.adapter.execute("UPDATE cards SET reps=1, state=2 WHERE id=?", (c1,))
+        self.adapter.execute(
+            "UPDATE cards SET next_review=? WHERE id=?",
+            ((self.now + timedelta(minutes=15)).isoformat(), c2),
+        )
+        due = self.scheduler.get_due_cards({"deck_id": self.deck}, self.now, 1)
+        self.assertIsNone(due.next_due_at)
+
+        c3, _ = self.cards.add("future-learning", "back", "recognize", [self.deck])
+        expected_due = self.now + timedelta(minutes=10)
+        self.adapter.execute(
+            "UPDATE cards SET reps=1, state=1, next_review=? WHERE id=?",
+            (expected_due.isoformat(), c3),
+        )
+        due2 = self.scheduler.get_due_cards({"deck_id": self.deck}, self.now, 1)
+        self.assertEqual(due2.next_due_at, expected_due.isoformat())
+
+    def test_format_iso_normalizes_non_utc_to_utc(self):
+        taipei_dt = datetime(2026, 9, 9, 18, 0, tzinfo=timezone(timedelta(hours=8)))
+        self.assertEqual(self.time.format_iso(taipei_dt), "2026-09-09T10:00:00+00:00")
+
+    def test_get_today_cards_and_summary_stats_match_for_shared_cards(self):
+        general_deck = self.decks.create_deck("General")
+        shared, _ = self.cards.add(
+            "shared", "back", "recognize", [self.deck, general_deck]
+        )
+        only_gen, _ = self.cards.add("only-gen", "back", "recognize", [general_deck])
+        exam_date = (self.now + timedelta(days=3)).isoformat()
+        self.scheduler.create_exam("Midterm", exam_date, deck_ids=[self.deck])
+
+        stats = self.scheduler.get_today_summary_stats(self.now, 0)
+        exam_today = self.scheduler.get_today_cards(True, self.now, 0)
+        gen_today = self.scheduler.get_today_cards(False, self.now, 0)
+
+        self.assertEqual(stats["exam_new_count"], len(exam_today.new_cards))
+        self.assertEqual(stats["general_new_count"], len(gen_today.new_cards))
+        self.assertIn(shared, [c.id for c in exam_today.new_cards])
+        self.assertNotIn(shared, [c.id for c in gen_today.new_cards])
+        self.assertIn(only_gen, [c.id for c in gen_today.new_cards])
+
+    def test_large_batch_over_1000_cards_avoids_sqlite_variable_limit(self):
+        csv_lines = "\n".join(f"bulk_{i},meaning_{i}" for i in range(1100))
+        imported, merged = self.cards.import_csv(csv_lines, [self.deck], "recognize")
+        self.assertEqual((imported, merged), (1100, 0))
+        due = self.scheduler.get_due_cards({"deck_id": self.deck}, self.now, 0)
+        self.assertEqual(len(due.new_cards), 1100)
+        rows, total = self.cards.list({"deck_id": self.deck}, limit=1100)
+        self.assertEqual((len(rows), total), (1100, 1100))
+
 
 if __name__ == "__main__":
     unittest.main()

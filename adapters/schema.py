@@ -100,4 +100,6 @@ CREATE INDEX IF NOT EXISTS idx_exam_decks_exam_id ON exam_decks(exam_id);
 CREATE INDEX IF NOT EXISTS idx_exam_folders_exam_id ON exam_folders(exam_id);
 CREATE INDEX IF NOT EXISTS idx_cards_next_review ON cards(next_review);
 CREATE INDEX IF NOT EXISTS idx_cards_state_reps ON cards(state, reps);
+CREATE INDEX IF NOT EXISTS idx_cards_front ON cards(front);
+CREATE INDEX IF NOT EXISTS idx_revlog_state_time ON revlog(review_state, review_time);
 """

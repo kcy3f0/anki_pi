@@ -23,3 +23,6 @@ class Config:
 
     DATABASE_PATH = str(resolve_database_path())
     DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")
+    MAX_CONTENT_LENGTH = 2 * 1024 * 1024  # 2MB limit to protect Pi memory
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"

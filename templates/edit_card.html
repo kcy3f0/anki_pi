@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% from '_icons.html' import icon %}
 
 {% block title %}編輯記憶卡 - {{ card.front }}{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+{% endblock %}
 
 {% block content %}
 {% set filter_deck_id = request.values.get('deck_id') or none %}
@@ -9,14 +14,14 @@
 {% set back_url = url_for('cards_list', deck_id=filter_deck_id, search=filter_search, page=filter_page) %}
 <div class="form-container-card">
     <div class="form-header">
-        <h2><i class="fa-solid fa-pen-to-square"></i> 編輯記憶卡</h2>
-        <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm"><i class="fa-solid fa-arrow-left"></i> 返回卡片管理</a>
+        <h2>{{ icon('edit') }} 編輯記憶卡</h2>
+        <a href="{{ back_url }}" class="btn btn-outline-secondary btn-sm">{{ icon('arrow-left') }} 返回卡片管理</a>
     </div>
 
     <form action="{{ url_for('edit_card', card_id=card.id, deck_id=filter_deck_id, search=filter_search, page=filter_page) }}" method="POST">
         {{ form.csrf_token }}
         {% if form.errors %}
-        <div class="text-danger mb-3" role="alert">
+        <div class="form-error-summary" role="alert">
             {% for field, errors in form.errors.items() %}
                 {% for error in errors %}<p>{{ error }}</p>{% endfor %}
             {% endfor %}
@@ -26,16 +31,19 @@
         <div class="form-group">
             <label for="{{ form.front.id }}">{{ form.front.label.text }}</label>
             {{ form.front(class="form-control") }}
+            {% for error in form.front.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
         <div class="form-group">
             <label for="{{ form.back.id }}">{{ form.back.label.text }}</label>
             {{ form.back(class="form-control", rows="5") }}
+            {% for error in form.back.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
         <div class="form-group">
             <label for="{{ form.card_type.id }}">{{ form.card_type.label.text }}</label>
             {{ form.card_type(class="form-control") }}
+            {% for error in form.card_type.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
             <p class="form-help-text">
                 <strong>只要認得 (recognize):</strong> 只顯示正面（英文），回答中文。<br>
                 <strong>需要會拼 (spell):</strong> 隨機顯示正面或背面。若顯示背面（中文），則需拼寫出正面（英文）。
@@ -50,14 +58,15 @@
                         <input type="checkbox" name="decks" value="{{ value }}" {% if value in (form.decks.data or []) %}checked{% endif %}> {{ label }}
                     </label>
                 {% else %}
-                    <p class="text-danger">必須先建立至少一個牌組，卡片才能被關聯並學習！</p>
+                    <p class="text-danger text-sm">必須先建立至少一個牌組，卡片才能被關聯並學習！</p>
                 {% endfor %}
             </div>
+            {% for error in form.decks.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
         </div>
 
         <div class="form-actions">
             <a href="{{ back_url }}" class="btn btn-secondary">取消</a>
-            <button type="submit" class="btn btn-primary"><i class="fa-solid fa-save"></i> 儲存修改</button>
+            <button type="submit" class="btn btn-primary">{{ icon('save') }} 儲存修改</button>
         </div>
     </form>
 </div>

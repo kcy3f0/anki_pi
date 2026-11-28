@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% from '_icons.html' import icon %}
 
 {% block title %}考試行程 - 儀表板{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+{% endblock %}
 
 {% block content %}
 <div class="dashboard-header">
@@ -13,11 +18,11 @@
 <div class="dashboard-grid">
     <!-- Left Section: Exams List -->
     <section class="dashboard-section folders-section">
-        <h2><i class="fa-solid fa-calendar-days text-folder"></i> 目前的考試行程</h2>
+        <h2>{{ icon('calendar') }} 目前的考試行程</h2>
 
         {% if not exams %}
             <div class="empty-state">
-                <i class="fa-regular fa-calendar-times empty-state-icon"></i>
+                <div class="empty-state-icon">{{ icon('calendar') }}</div>
                 <p>目前沒有設定任何考試日程。請使用右側表單新增或匯入。</p>
             </div>
         {% else %}
@@ -26,14 +31,14 @@
                     <div class="folder-card {% if exam.is_expired %}expired-exam-card{% endif %}">
                         <div class="folder-header">
                             <div class="folder-title-wrapper">
-                                <i class="fa-solid fa-bell {% if exam.is_expired %}text-muted{% else %}text-folder{% endif %}"></i>
+                                {{ icon('calendar') }}
                                 <h3>{{ exam.name }}</h3>
                             </div>
                             <div class="folder-actions-wrapper">
-                                <form action="{{ url_for('delete_exam', exam_id=exam.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除這個考試行程嗎？此操作不會刪除單字，但單字排程將回復 FSRS 標準設定。');">
+                                <form action="{{ url_for('delete_exam', exam_id=exam.id) }}" method="POST" class="inline-form" data-confirm="確定要刪除這個考試行程嗎？此操作不會刪除單字，但單字排程將回復 FSRS 標準設定。" data-confirm-title="刪除考試行程" data-confirm-ok="確認刪除" data-confirm-tone="danger">
                                     {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='delete-exam-csrf-' ~ exam.id) }}{% endif %}
-                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除考試" aria-label="刪除考試 {{ exam.name }}">
-                                        <i class="fa-solid fa-trash"></i>
+                                    <button type="submit" class="btn btn-sm btn-icon btn-outline-danger" title="刪除考試" aria-label="刪除考試 {{ exam.name }}">
+                                        {{ icon('trash') }}
                                     </button>
                                 </form>
                             </div>
@@ -42,13 +47,13 @@
                             <div class="exam-meta-row">
                                 <div class="exam-scope-badges">
                                     <span class="badge {% if exam.is_expired %}badge-no-deck{% else %}badge-due{% endif %}">
-                                        <i class="fa-solid fa-clock"></i> {{ exam.countdown_str }}
+                                        {{ icon('clock') }} {{ exam.countdown_str }}
                                     </span>
                                     <span class="badge badge-deck-name">
-                                        <i class="fa-regular fa-calendar"></i> {{ exam.display_date }}
+                                        {{ icon('calendar') }} {{ exam.display_date }}
                                     </span>
                                 </div>
-                                <div>
+                                <div class="exam-progress-text">
                                     準備進度：<strong>{{ exam.learned_cards }}</strong> / {{ exam.total_cards }} 單字 ({{ exam.progress_percent }}%)
                                 </div>
                             </div>
@@ -61,7 +66,7 @@
                             {% if not exam.is_expired %}
                             <div class="mb-4">
                                 <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-primary btn-block">
-                                    <i class="fa-solid fa-graduation-cap"></i> 開始準備此考試的所有牌組
+                                    {{ icon('graduation') }} 開始準備此考試的所有牌組
                                 </a>
                             </div>
                             {% endif %}
@@ -71,12 +76,12 @@
                                 <div class="exam-scope-badges">
                                     {% for folder in exam.folders %}
                                         <a href="{{ url_for('study_folder', folder_id=folder.id) }}" class="badge badge-spell-type" title="點擊準備此資料夾">
-                                            <i class="fa-solid fa-folder"></i> {{ folder.name }}
+                                            {{ icon('folder') }} {{ folder.name }}
                                         </a>
                                     {% endfor %}
                                     {% for deck in exam.decks %}
                                         <a href="{{ url_for('study_deck', deck_id=deck.id) }}" class="badge badge-recognize-type" title="點擊準備此牌組">
-                                            <i class="fa-solid fa-layer-group"></i> {{ deck.name }}
+                                            {{ icon('cards') }} {{ deck.name }}
                                         </a>
                                     {% endfor %}
                                 </div>
@@ -91,7 +96,7 @@
     <!-- Right Section: Management Forms -->
     {% set import_tab_active = import_form.errors|length > 0 %}
     <section class="dashboard-section unassigned-section">
-        <h2><i class="fa-solid fa-gear"></i> 管理與新增</h2>
+        <h2>{{ icon('sliders') }} 管理與新增</h2>
 
         <div class="form-container-card tabs-card">
             <!-- Tabs Navigation -->
@@ -111,13 +116,13 @@
                     <div class="form-group">
                         <label for="{{ form.name.id }}">{{ form.name.label.text }}</label>
                         {{ form.name(class="form-control", placeholder="例如: 英文期中考, 多益檢定...") }}
-                        {% for error in form.name.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
+                        {% for error in form.name.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
                         <label for="{{ form.date.id }}">{{ form.date.label.text }}</label>
                         <input type="date" name="date" id="{{ form.date.id }}" class="form-control" value="{{ form.date.data.strftime('%Y-%m-%d') if form.date.data and form.date.data is not string else (form.date.data or '') }}" required>
                         <div class="form-help-text">請設定您的考試日期，時間將一律設在該天的凌晨 00:00。</div>
-                        {% for error in form.date.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
+                        {% for error in form.date.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
                         <label>關聯牌組（可多選）</label>
@@ -130,7 +135,7 @@
                                 <p class="text-muted text-sm">無牌組可選擇。</p>
                             {% endfor %}
                         </div>
-                        {% for error in form.decks.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
+                        {% for error in form.decks.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
                         <label>關聯資料夾（可多選）</label>
@@ -144,10 +149,10 @@
                             {% endfor %}
                         </div>
                         <div class="form-help-text">選擇資料夾會自動將該資料夾下的所有牌組納入考試範圍。</div>
-                        {% for error in form.folders.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
+                        {% for error in form.folders.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <button type="submit" class="btn btn-primary btn-block mt-4">
-                        <i class="fa-solid fa-circle-check"></i> 建立考試並分配單字
+                        {{ icon('check') }} 建立考試並分配單字
                     </button>
                 </form>
             </div>
@@ -159,18 +164,18 @@
                     <div class="form-group">
                         <label for="{{ import_form.csv_text.id }}">{{ import_form.csv_text.label.text }}</label>
                         {{ import_form.csv_text(class="form-control", rows="8", placeholder="考試名稱, 考試日期(YYYY-MM-DD), 類型(deck/folder), 牌組或資料夾名稱") }}
-                        {% for error in import_form.csv_text.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}
+                        {% for error in import_form.csv_text.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                         <div class="form-help-text">
                             <strong>CSV 格式說明：</strong><br>
                             每一行代表一筆考試日程，格式為：<br>
-                            <code>考試名稱, 考試日期, 類型(deck/folder), 牌組或資料夾名稱</code><br><br>
+                            <code class="csv-help-code">考試名稱, 考試日期, 類型(deck/folder), 牌組或資料夾名稱</code><br><br>
                             <strong>範例：</strong><br>
-                            <code>英文期中考, 2026-06-01, deck, 必背單字</code><br>
-                            <code>多益聽力模擬, 2026-06-05, folder, TOEIC 資料夾</code>
+                            <code class="csv-help-code">英文期中考, 2026-06-01, deck, 必背單字</code><br>
+                            <code class="csv-help-code">多益聽力模擬, 2026-06-05, folder, TOEIC 資料夾</code>
                         </div>
                     </div>
                     <button type="submit" class="btn btn-primary btn-block mt-4">
-                        <i class="fa-solid fa-file-import"></i> 批次匯入並分配單字
+                        {{ icon('import') }} 批次匯入並分配單字
                     </button>
                 </form>
             </div>

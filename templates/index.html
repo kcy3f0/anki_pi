@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% from '_icons.html' import icon %}
 
 {% block title %}首頁 - 儀表板{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+{% endblock %}
 
 {% block content %}
 <div class="dashboard-header">
@@ -10,135 +15,138 @@
     </div>
     <div class="dashboard-actions">
         <button type="button" class="btn btn-primary" data-modal-open="add-folder-modal">
-            <i class="fa-solid fa-folder-plus"></i> 新建資料夾
+            {{ icon('folder-plus') }} 新建資料夾
         </button>
         <button type="button" class="btn btn-secondary" data-modal-open="add-deck-modal">
-            <i class="fa-solid fa-plus"></i> 新建牌組
+            {{ icon('plus') }} 新建牌組
         </button>
         <button type="button" class="btn btn-primary" data-modal-open="add-card-modal">
-            <i class="fa-solid fa-plus"></i> 新建卡片
+            {{ icon('plus') }} 新建卡片
         </button>
         <button type="button" class="btn btn-success" data-modal-open="import-cards-modal">
-            <i class="fa-solid fa-file-import"></i> 貼上內容匯入
+            {{ icon('import') }} 貼上內容匯入
         </button>
     </div>
 </div>
 
-<!-- 今日學習進度與計數器 -->
-<section class="today-counter-section">
-    <div class="today-counter-card">
-        <div class="today-counter-glow"></div>
-        <div class="today-counter-content">
-            <div class="today-counter-left">
-                <div class="today-title-group">
-                    <span class="today-tag"><i class="fa-solid fa-bolt-lightning"></i> 今日進度</span>
-                    <h2>今日背單字目標</h2>
-                    {% if today_stats.today_total > 0 %}
-                        <p>今天還有 <strong class="today-total-number">{{ today_stats.today_total }}</strong> 個單字等待挑戰！</p>
-                    {% else %}
-                        <p>太棒了！今日背單字目標已達成！</p>
-                    {% endif %}
+<!-- 今日學習集線區 -->
+<section class="today-hub" aria-label="今日學習進度">
+    <div class="today-hub-summary">
+        <div class="today-title-group">
+            <span class="today-tag">{{ icon('bolt') }} 今日進度</span>
+            <h2>今日背單字目標</h2>
+            {% if today_stats.today_total > 0 %}
+                <p class="today-subtitle">今天還有 <strong class="today-total-number">{{ today_stats.today_total }}</strong> 個單字等待挑戰！</p>
+            {% else %}
+                <p class="today-subtitle">太棒了！今日背單字目標已達成！</p>
+            {% endif %}
+        </div>
+        <div class="today-total-callout">
+            <span class="today-total-callout-label">今日剩餘</span>
+            <span class="today-total-callout-value">{{ today_stats.today_total }}</span>
+        </div>
+    </div>
+
+    <div class="today-hub-splits">
+        <!-- 考試範圍單字 -->
+        <div class="today-split exam-split">
+            <div class="split-info">
+                <span class="split-icon">{{ icon('graduation') }}</span>
+                <div>
+                    <h3>考試日程範圍</h3>
+                    <p class="split-count">
+                        <span>待複習 <span class="count-num">{{ today_stats.exam_due_count }}</span></span>
+                        <span class="split-divider" aria-hidden="true">|</span>
+                        <span>新單字 <span class="count-num">{{ today_stats.exam_new_count }}</span></span>
+                    </p>
                 </div>
             </div>
-
-            <div class="today-counter-right">
-                <!-- 考試範圍單字 -->
-                <div class="today-split-box exam-split">
-                    <div class="split-info">
-                        <span class="split-icon"><i class="fa-solid fa-graduation-cap"></i></span>
-                        <div>
-                            <h4>考試日程範圍</h4>
-                            <p class="split-count">
-                                待複習: <span class="count-num">{{ today_stats.exam_due_count }}</span> |
-                                新單字: <span class="count-num">{{ today_stats.exam_new_count }}</span>
-                            </p>
-                        </div>
-                    </div>
-                    {% if today_stats.exam_total > 0 %}
-                        <a href="{{ url_for('study_today_exams') }}" class="btn btn-today-start btn-exam-start">
-                            開始學習 <i class="fa-solid fa-circle-play"></i>
-                        </a>
-                    {% else %}
-                        <span class="btn btn-today-done"><i class="fa-solid fa-circle-check"></i> 已完成</span>
-                    {% endif %}
-                </div>
-
-                <!-- 一般複習單字 -->
-                <div class="today-split-box general-split">
-                    <div class="split-info">
-                        <span class="split-icon"><i class="fa-solid fa-book-open"></i></span>
-                        <div>
-                            <h4>一般複習範圍</h4>
-                            <p class="split-count">
-                                待複習: <span class="count-num">{{ today_stats.general_due_count }}</span> |
-                                新單字: <span class="count-num">{{ today_stats.general_new_count }}</span>
-                            </p>
-                        </div>
-                    </div>
-                    {% if today_stats.general_total > 0 %}
-                        <a href="{{ url_for('study_today_general') }}" class="btn btn-today-start btn-general-start">
-                            開始學習 <i class="fa-solid fa-circle-play"></i>
-                        </a>
-                    {% else %}
-                        <span class="btn btn-today-done"><i class="fa-solid fa-circle-check"></i> 已完成</span>
-                    {% endif %}
-                </div>
-            </div>
+            {% if today_stats.exam_total > 0 %}
+                <a href="{{ url_for('study_today_exams') }}" class="btn btn-sm btn-primary">
+                    開始學習 {{ icon('play') }}
+                </a>
+            {% else %}
+                <span class="today-done-pill">{{ icon('check') }} 已完成</span>
+            {% endif %}
         </div>
 
-        {% if today_stats.today_total == 0 %}
-            <div class="today-celebration">
-                <div class="confetti-icon">🎉</div>
-                <h3>今日學習任務已全數達成！</h3>
-                <p>持之以恆，您在朝向目標邁進！明天見！</p>
+        <!-- 一般複習單字 -->
+        <div class="today-split general-split">
+            <div class="split-info">
+                <span class="split-icon">{{ icon('book') }}</span>
+                <div>
+                    <h3>一般複習範圍</h3>
+                    <p class="split-count">
+                        <span>待複習 <span class="count-num">{{ today_stats.general_due_count }}</span></span>
+                        <span class="split-divider" aria-hidden="true">|</span>
+                        <span>新單字 <span class="count-num">{{ today_stats.general_new_count }}</span></span>
+                    </p>
+                </div>
             </div>
-        {% endif %}
+            {% if today_stats.general_total > 0 %}
+                <a href="{{ url_for('study_today_general') }}" class="btn btn-sm btn-outline-primary">
+                    開始學習 {{ icon('play') }}
+                </a>
+            {% else %}
+                <span class="today-done-pill">{{ icon('check') }} 已完成</span>
+            {% endif %}
+        </div>
     </div>
+
+    {% if today_stats.today_total == 0 %}
+        <div class="today-celebration">
+            <div class="today-celebration-icon">{{ icon('check') }}</div>
+            <div>
+                <h3>今日學習任務已全數達成！</h3>
+                <p>持之以恆，您正穩步朝向目標邁進！明天見！</p>
+            </div>
+        </div>
+    {% endif %}
 </section>
 
 {% if upcoming_exams %}
 <section class="upcoming-exams-section">
-    <h2 class="section-heading">
-        <i class="fa-solid fa-clock text-danger"></i> 即將到來的考試與準備進度
+    <h2 class="section-heading section-heading-danger">
+        {{ icon('clock') }} 即將到來的考試與準備進度
     </h2>
     <div class="exams-cards-grid">
         {% for exam in upcoming_exams %}
-            <div class="exam-summary-card">
+            <article class="exam-summary-card">
                 <div class="exam-summary-header">
                     <div>
-                        <span class="badge badge-due"><i class="fa-solid fa-graduation-cap"></i> 考試</span>
+                        <span class="badge badge-due">{{ icon('graduation') }} 考試</span>
                         <h3 class="exam-summary-title">{{ exam.name }}</h3>
                     </div>
                     <span class="badge exam-countdown-badge">
-                        <i class="fa-solid fa-hourglass-half"></i> {{ exam.countdown_str }}
+                        {{ icon('hourglass') }} {{ exam.countdown_str }}
                     </span>
                 </div>
 
                 <div class="exam-summary-body">
                     <div class="exam-meta-row">
-                        <span><i class="fa-regular fa-calendar"></i> {{ exam.date.replace('T', ' ')[:10] }}</span>
-                        <span>已背：<strong>{{ exam.learned_cards }}</strong> / {{ exam.total_cards }}</span>
+                        <span>{{ icon('calendar') }} <span class="font-mono">{{ exam.date.replace('T', ' ')[:10] }}</span></span>
+                        <span>已背：<strong>{{ exam.learned_cards }}</strong> / <span class="font-mono">{{ exam.total_cards }}</span></span>
                     </div>
 
-                    <div class="progress-bar-container">
+                    <div class="progress-bar-container" aria-label="準備進度 {{ exam.progress_percent }}%">
                         <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%;"></div>
                     </div>
 
                     <div class="exam-scope-row">
                         <div class="exam-scope-badges">
                             {% for folder in exam.folders %}
-                                <span class="badge badge-spell-type"><i class="fa-solid fa-folder"></i> {{ folder.name }}</span>
+                                <span class="badge badge-spell-type">{{ icon('folder') }} {{ folder.name }}</span>
                             {% endfor %}
                             {% for deck in exam.decks %}
-                                <span class="badge badge-recognize-type"><i class="fa-solid fa-layer-group"></i> {{ deck.name }}</span>
+                                <span class="badge badge-recognize-type">{{ icon('cards') }} {{ deck.name }}</span>
                             {% endfor %}
                         </div>
                         <a href="{{ url_for('study_exam', exam_id=exam.id) }}" class="btn btn-xs btn-outline-primary">
-                            準備 <i class="fa-solid fa-arrow-right"></i>
+                            準備 {{ icon('arrow-right') }}
                         </a>
                     </div>
                 </div>
-            </div>
+            </article>
         {% endfor %}
     </div>
 </section>
@@ -147,35 +155,44 @@
 <div class="dashboard-grid">
     <!-- Folders Section -->
     <section class="dashboard-section folders-section">
-        <h2><i class="fa-solid fa-folder"></i> 資料夾與牌組</h2>
+        <h2 class="section-heading">{{ icon('folder') }} 資料夾與牌組</h2>
 
         {% if not folders %}
             <div class="empty-state">
-                <i class="fa-regular fa-folder-open"></i>
+                <div class="empty-state-icon">{{ icon('folder-open') }}</div>
                 <p>目前沒有資料夾。可以點擊上方按鈕建立新資料夾。</p>
             </div>
         {% else %}
             <div class="folders-container">
                 {% for folder in folders %}
-                    <div class="folder-card">
-                        <div class="folder-header">
+                    <div class="folder-group">
+                        <div class="folder-group-header">
                             <div class="folder-title-wrapper">
-                                <i class="fa-solid fa-folder-open text-folder"></i>
+                                {{ icon('folder-open') }}
                                 <h3>{{ folder.name }}</h3>
+                                <span class="folder-deck-count" title="牌組數">{{ folder.decks|length }}</span>
                             </div>
                             <div class="folder-actions-wrapper">
                                 <a href="{{ url_for('study_folder', folder_id=folder.id) }}" class="btn btn-sm btn-success" title="學習此資料夾所有牌組">
-                                    <i class="fa-solid fa-play"></i> 學習
+                                    {{ icon('play') }} 學習
                                 </a>
-                                <form action="{{ url_for('delete_folder', folder_id=folder.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除此資料夾嗎？裡面的牌組不會被刪除，但會取消與此資料夾的關聯。');">
+                                <form action="{{ url_for('delete_folder', folder_id=folder.id) }}" method="POST" class="inline-form"
+                                      data-confirm="確定要刪除此資料夾嗎？裡面的牌組不會被刪除，但會取消與此資料夾的關聯。"
+                                      data-confirm-title="刪除資料夾"
+                                      data-confirm-ok="確認刪除"
+                                      data-confirm-tone="danger">
                                     {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='delete-folder-csrf-' ~ folder.id) }}{% endif %}
-                                    <button type="submit" class="btn btn-sm btn-icon btn-danger" title="刪除資料夾" aria-label="刪除資料夾 {{ folder.name }}">
-                                        <i class="fa-solid fa-trash"></i>
+                                    <button type="submit" class="btn btn-sm btn-icon btn-outline-danger" title="刪除資料夾" aria-label="刪除資料夾 {{ folder.name }}">
+                                        {{ icon('trash') }}
                                     </button>
                                 </form>
                             </div>
                         </div>
-                        <div class="folder-decks">
+                        <details class="folder-decks-disclosure" open>
+                            <summary class="folder-disclosure-summary">
+                                {{ icon('chevron-down') }}
+                                <span>牌組列表 ({{ folder.decks|length }})</span>
+                            </summary>
                             {% if not folder.decks %}
                                 <p class="no-decks">此資料夾內目前沒有指派牌組。</p>
                             {% else %}
@@ -187,7 +204,7 @@
                                     {% endfor %}
                                 </div>
                             {% endif %}
-                        </div>
+                        </details>
                     </div>
                 {% endfor %}
             </div>
@@ -196,10 +213,10 @@
 
     <!-- Unassigned Decks Section -->
     <section class="dashboard-section unassigned-section">
-        <h2><i class="fa-solid fa-box-archive"></i> 未分類牌組</h2>
+        <h2 class="section-heading">{{ icon('cards') }} 未分類牌組</h2>
         {% if not unassigned_decks %}
             <div class="empty-state">
-                <i class="fa-solid fa-check-double"></i>
+                <div class="empty-state-icon">{{ icon('check') }}</div>
                 <p>所有牌組皆已指派資料夾。</p>
             </div>
         {% else %}
@@ -221,8 +238,8 @@
 <div id="add-folder-modal" class="modal{% if folder_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-folder-modal-title" aria-hidden="{{ 'false' if folder_modal_open else 'true' }}">
     <div class="modal-content">
         <div class="modal-header">
-            <h3 id="add-folder-modal-title"><i class="fa-solid fa-folder-plus"></i> 新建資料夾</h3>
-            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-folder-modal">&times;</button>
+            <h3 id="add-folder-modal-title">{{ icon('folder-plus') }} 新建資料夾</h3>
+            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-folder-modal">{{ icon('x') }}</button>
         </div>
         <form action="{{ url_for('add_folder') }}" method="POST">
             <div class="modal-body">
@@ -246,8 +263,8 @@
 <div id="add-deck-modal" class="modal{% if deck_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-deck-modal-title" aria-hidden="{{ 'false' if deck_modal_open else 'true' }}">
     <div class="modal-content">
         <div class="modal-header">
-            <h3 id="add-deck-modal-title"><i class="fa-solid fa-plus"></i> 新建牌組</h3>
-            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-deck-modal">&times;</button>
+            <h3 id="add-deck-modal-title">{{ icon('plus') }} 新建牌組</h3>
+            <button type="button" class="close-btn" aria-label="關閉" data-modal-close="add-deck-modal">{{ icon('x') }}</button>
         </div>
         <form action="{{ url_for('add_deck') }}" method="POST">
             <div class="modal-body">

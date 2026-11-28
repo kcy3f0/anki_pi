@@ -1,25 +1,33 @@
+{% from '_icons.html' import icon %}
 {% extends "base.html" %}
 
 {% block title %}學習模式 - {{ title }}{% endblock %}
 {% block body_class %}study-page{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}">
+{% endblock %}
 
 {% block content %}
 <div class="study-wrapper" id="study-wrapper" data-mode-type="{{ mode_type }}" data-mode-id="{{ mode_id }}">
     <!-- Header -->
     <div class="study-header">
         <div class="study-header-left">
-            <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm"><i class="fa-solid fa-arrow-left"></i> 結束學習</a>
+            <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm">{{ icon('arrow-left') }} 結束學習</a>
             <h2>正在學習：<span class="study-title">{{ title }}</span></h2>
         </div>
         <div class="study-progress-wrapper">
-            <span class="progress-label">待複習: <strong id="due-count">0</strong></span>
-            <span class="progress-label">新卡片: <strong id="new-count">0</strong></span>
+            <span class="progress-label">待複習 <strong id="due-count">0</strong></span>
+            <span class="progress-label">新卡片 <strong id="new-count">0</strong></span>
         </div>
     </div>
 
     <!-- Non-blocking Error Banner -->
     <div class="study-error-banner hidden" id="study-error-banner" role="alert">
-        <span id="study-error-text"></span>
+        <div class="study-error-main">
+            {{ icon('alert') }}
+            <span id="study-error-text"></span>
+        </div>
         <div class="study-error-actions">
             <button type="button" class="btn btn-xs btn-primary" id="study-error-retry">重試</button>
             <button type="button" class="btn btn-xs btn-outline-secondary" id="study-error-dismiss" aria-label="關閉錯誤訊息">關閉</button>
@@ -28,40 +36,41 @@
 
     <!-- Initial Loading State (prevents flash of empty card) -->
     <div class="study-loading-state" id="study-loading-state">
-        <i class="fa-solid fa-spinner fa-spin"></i>
+        <span class="btn-spinner study-loading-spinner" aria-hidden="true"></span>
         <p>正在載入學習卡片…</p>
     </div>
 
-    <!-- Main Study Card Area -->
+    <!-- Main Study Dictionary Sheet Area -->
     <div class="study-card-container hidden">
-        <!-- The Flip Card -->
-        <div class="flip-card" id="flip-card">
+        <div class="flip-card study-sheet" id="flip-card" data-prompt-side="front" data-revealed="false">
             <div class="flip-card-inner">
-                <!-- Front Side -->
+                <!-- Front Side (English Headword) -->
                 <div class="flip-card-front" id="card-front-side">
-                    <div class="card-badges">
+                    <div class="study-sheet-meta">
                         <span class="badge" id="front-type-badge">類型</span>
+                        <button type="button" class="btn-dict" id="dict-btn" title="Cambridge 字典" aria-label="查詢 Cambridge 字典">
+                            {{ icon('book') }}
+                            <span>Cambridge</span>
+                        </button>
                     </div>
                     <div class="card-main-content">
-                        <h1 class="card-word font-outfit" id="front-text">載入中...</h1>
-                    </div>
-                    <div class="card-actions-row">
-                        <button type="button" class="btn-dict" id="dict-btn" title="Cambridge 字典" aria-label="查詢 Cambridge 字典"><i class="fa-solid fa-book"></i></button>
+                        <h1 class="card-word" id="front-text">載入中...</h1>
                     </div>
                 </div>
 
-                <!-- Back Side -->
+                <!-- Back Side (Definition / Chinese Meaning) -->
                 <div class="flip-card-back" id="card-back-side">
-                    <div class="card-badges">
+                    <div class="study-sheet-meta">
                         <span class="badge" id="back-type-badge">類型</span>
+                        <button type="button" class="btn-dict" id="dict-btn-back" title="Cambridge 字典" aria-label="查詢 Cambridge 字典">
+                            {{ icon('book') }}
+                            <span>Cambridge</span>
+                        </button>
                     </div>
                     <div class="card-main-content">
                         <div class="back-text-container" id="back-text">
                             釋義載入中...
                         </div>
-                    </div>
-                    <div class="card-actions-row" id="back-actions-row">
-                        <button type="button" class="btn-dict" id="dict-btn-back" title="Cambridge 字典" aria-label="查詢 Cambridge 字典"><i class="fa-solid fa-book"></i></button>
                     </div>
                 </div>
             </div>
@@ -72,7 +81,7 @@
     <div class="study-interaction-panel hidden">
         <!-- 1. Spell Mode Text Input Panel -->
         <div class="spell-input-panel hidden" id="spell-panel">
-            <p class="spell-prompt"><i class="fa-solid fa-pen-clip"></i> 請輸入英文拼寫：</p>
+            <p class="spell-prompt">{{ icon('keyboard') }} 請輸入英文拼寫：</p>
             <div class="spell-input-group">
                 <input type="text" id="spell-input" class="form-control spell-text-field" placeholder="在這裡拼寫單字..." autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="done">
                 <button type="button" class="btn btn-primary" id="spell-submit-btn">送出答案</button>
@@ -84,7 +93,7 @@
         <!-- 2. "Show Answer" Panel -->
         <div class="show-answer-panel" id="show-answer-panel">
             <button type="button" class="btn btn-primary btn-lg btn-block" id="btn-show-answer">
-                <i class="fa-solid fa-eye"></i> 顯示答案 (Space)
+                {{ icon('eye') }} 顯示答案 <kbd class="study-kbd">Space</kbd>
             </button>
         </div>
 
@@ -107,28 +116,37 @@
                 <span class="rating-text">簡單 (Easy)</span>
             </button>
         </div>
+
+        <div class="study-shortcut-hint">
+            {{ icon('keyboard') }}
+            <span>快捷鍵：<code>Space</code> 顯示答案 · <code>1</code>–<code>4</code> 評分</span>
+        </div>
     </div>
 
     <!-- Complete/Empty State Screen -->
     <div class="study-complete-screen hidden" id="complete-screen">
         <div class="complete-content" id="complete-finished-state">
-            <i class="fa-solid fa-circle-check complete-icon"></i>
+            <div class="complete-icon">
+                {{ icon('check') }}
+            </div>
             <h2>太棒了！</h2>
-            <p>今天的所有記憶卡已經全部複習完畢！🎉</p>
+            <p>今天的所有記憶卡已經全部複習完畢！</p>
             <div class="complete-actions">
-                <button type="button" class="btn btn-secondary" id="btn-recheck-finished"><i class="fa-solid fa-rotate"></i> 檢查新卡片</button>
-                <a href="{{ url_for('index') }}" class="btn btn-primary"><i class="fa-solid fa-home"></i> 返回儀表板</a>
+                <button type="button" class="btn btn-secondary" id="btn-recheck-finished">{{ icon('rotate') }} 檢查新卡片</button>
+                <a href="{{ url_for('index') }}" class="btn btn-primary">{{ icon('home') }} 返回儀表板</a>
             </div>
         </div>
 
         <div class="complete-content hidden" id="complete-waiting-state">
-            <i class="fa-solid fa-hourglass-half complete-icon waiting-icon"></i>
+            <div class="complete-icon waiting-icon">
+                {{ icon('hourglass') }}
+            </div>
             <h2>稍作休息！</h2>
             <p id="waiting-message">下一張單字將於稍後可複習。</p>
             <div class="waiting-timer" id="waiting-timer-display">--:--</div>
-            <div class="complete-actions mt-4">
-                <button type="button" class="btn btn-primary" id="btn-recheck-now"><i class="fa-solid fa-rotate"></i> 立即重新檢查</button>
-                <a href="{{ url_for('index') }}" class="btn btn-secondary"><i class="fa-solid fa-home"></i> 返回儀表板</a>
+            <div class="complete-actions">
+                <button type="button" class="btn btn-primary" id="btn-recheck-now">{{ icon('rotate') }} 立即重新檢查</button>
+                <a href="{{ url_for('index') }}" class="btn btn-secondary">{{ icon('home') }} 返回儀表板</a>
             </div>
         </div>
     </div>

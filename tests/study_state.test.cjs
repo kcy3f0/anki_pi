@@ -240,3 +240,85 @@ test('submitReview 409 keeps due cards and forces queue re-sync', async () => {
     p.respond(p.requests[1], {new_cards: [], due_cards: []});
     await flush();
 });
+
+test('dictionary sheet dataset tracks promptSide and revealed across recognize and spell modes', () => {
+    const p = page();
+    const flipCard = p.element('flip-card');
+
+    // 1. Recognize card: starts unrevealed on front, reveals on showAnswer()
+    p.run(`
+        currentCard = null;
+        activeQueue = [{id: 10, reps: 0, front: 'ephemeral', back: '短暫的', card_type: 'recognize'}];
+        showNextCard();
+    `);
+    assert.equal(flipCard.dataset.promptSide, 'front');
+    assert.equal(flipCard.dataset.revealed, 'false');
+    assert.equal(flipCard.classList.contains('flipped'), false);
+    assert.equal(p.element('show-answer-panel').classList.contains('hidden'), false);
+
+    p.run('showAnswer()');
+    assert.equal(flipCard.dataset.promptSide, 'front');
+    assert.equal(flipCard.dataset.revealed, 'true');
+    assert.equal(flipCard.classList.contains('flipped'), true);
+    assert.equal(p.element('rating-panel').classList.contains('hidden'), false);
+
+    // 2. Spell card showing front side (Math.random < 0.5)
+    p.run(`
+        Math.random = () => 0.1;
+        activeQueue = [{id: 11, reps: 1, front: 'lucid', back: '清晰的', card_type: 'spell'}];
+        showNextCard();
+    `);
+    assert.equal(flipCard.dataset.promptSide, 'front');
+    assert.equal(flipCard.dataset.revealed, 'false');
+    assert.equal(p.element('spell-panel').classList.contains('hidden'), true);
+    assert.equal(p.element('show-answer-panel').classList.contains('hidden'), false);
+
+    p.run('showAnswer()');
+    assert.equal(flipCard.dataset.revealed, 'true');
+
+    // 3. Spell card showing back side (Math.random >= 0.5)
+    p.run(`
+        Math.random = () => 0.9;
+        activeQueue = [{id: 12, reps: 1, front: 'candid', back: '坦率的', card_type: 'spell'}];
+        showNextCard();
+    `);
+    assert.equal(flipCard.dataset.promptSide, 'back');
+    assert.equal(flipCard.dataset.revealed, 'false');
+    assert.equal(flipCard.classList.contains('flipped'), true);
+    assert.equal(p.element('spell-panel').classList.contains('hidden'), false);
+    assert.equal(p.element('show-answer-panel').classList.contains('hidden'), true);
+
+    p.element('spell-input').value = 'candid';
+    p.run('handleSpellingSubmit()');
+    assert.equal(flipCard.dataset.promptSide, 'back');
+    assert.equal(flipCard.dataset.revealed, 'true');
+    assert.equal(flipCard.classList.contains('flipped'), false);
+    assert.equal(p.element('rating-panel').classList.contains('hidden'), false);
+
+    // 4. Empty queue resets revealed back to false
+    p.run(`
+        activeQueue = [];
+        showNextCard();
+    `);
+    assert.equal(flipCard.dataset.revealed, 'false');
+    assert.equal(flipCard.dataset.promptSide, 'front');
+});
+
+test('handleRecheckClick uses CSS btn-spinner without fa- classes and restores button html', async () => {
+    const p = page();
+    const btn = p.element('btn-recheck-now');
+    btn.innerHTML = '<svg></svg> 立即重新檢查';
+
+    p.run('handleRecheckClick(document.getElementById("btn-recheck-now"))');
+    assert.equal(btn.disabled, true);
+    assert.match(btn.innerHTML, /<span class="btn-spinner" aria-hidden="true"><\/span>/);
+    assert.doesNotMatch(btn.innerHTML, /\bfa-/);
+
+    p.respond(p.requests[0], {new_cards: [], due_cards: []});
+    await flush();
+    assert.equal(btn.disabled, false);
+    assert.equal(btn.innerHTML, '<svg></svg> 立即重新檢查');
+
+    const source = readFileSync(join(__dirname, '../static/js/study.js'), 'utf8');
+    assert.doesNotMatch(source, /\bfa-[a-z0-9-]+/);
+});

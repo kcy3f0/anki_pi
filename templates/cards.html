@@ -1,6 +1,11 @@
 {% extends "base.html" %}
+{% from '_icons.html' import icon %}
 
 {% block title %}卡片管理 - 單字庫{% endblock %}
+
+{% block styles %}
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+{% endblock %}
 
 {% block content %}
 <div class="dashboard-header">
@@ -8,21 +13,27 @@
         <h1>卡片管理庫</h1>
         <p>在這裡可以查詢、新增、編輯所有記憶卡片，或者進行 CSV 批次匯入。</p>
     </div>
+    <div class="dashboard-actions">
+        <button type="button" class="btn btn-primary" data-modal-open="add-card-modal">
+            {{ icon('plus') }} 新增卡片
+        </button>
+        <button type="button" class="btn btn-secondary" data-modal-open="import-cards-modal">
+            {{ icon('import') }} CSV 匯入
+        </button>
+    </div>
 </div>
 
 {% if current_deck %}
 <div class="deck-filter-indicator">
-    <span><i class="fa-solid fa-filter"></i> 正在瀏覽牌組：<strong>{{ current_deck.name }}</strong> 的所有卡片</span>
+    <span class="deck-filter-label">
+        {{ icon('filter') }}
+        正在瀏覽牌組：<strong>{{ current_deck.name }}</strong> 的所有卡片
+    </span>
     <a href="{{ url_for('cards_list') }}" class="btn btn-xs btn-outline-primary deck-filter-clear">
-        <i class="fa-solid fa-xmark"></i> 清除篩選
+        {{ icon('x') }} 清除篩選
     </a>
 </div>
 {% endif %}
-
-<div class="table-actions mb-4">
-    <button type="button" class="btn btn-primary" data-modal-open="add-card-modal">新增卡片</button>
-    <button type="button" class="btn btn-secondary" data-modal-open="import-cards-modal">CSV 匯入</button>
-</div>
 
 <!-- Search Bar -->
 <div class="search-container">
@@ -31,12 +42,12 @@
             <input type="hidden" name="deck_id" value="{{ deck_id }}">
         {% endif %}
         <div class="search-input-wrapper">
-            <i class="fa-solid fa-magnifying-glass search-icon"></i>
+            <span class="search-icon">{{ icon('search') }}</span>
             <input type="text" name="search" value="{{ search }}" class="form-control search-input" placeholder="搜尋正面英文或背面中文釋義...">
         </div>
-        <button type="submit" class="btn btn-primary">搜尋</button>
+        <button type="submit" class="btn btn-primary">{{ icon('search') }} 搜尋</button>
         {% if search %}
-            <a href="{{ url_for('cards_list', deck_id=deck_id) }}" class="btn btn-outline-secondary">清除</a>
+            <a href="{{ url_for('cards_list', deck_id=deck_id) }}" class="btn btn-outline-secondary">{{ icon('x') }} 清除</a>
         {% endif %}
     </form>
 </div>
@@ -45,7 +56,7 @@
 <div class="table-container">
     {% if not cards %}
         <div class="empty-state">
-            <i class="fa-regular fa-folder-open"></i>
+            <div class="empty-state-icon">{{ icon('folder-open') }}</div>
             <p>沒有找到任何卡片。請新建卡片或進行匯入！</p>
         </div>
     {% else %}
@@ -64,33 +75,35 @@
             <tbody>
                 {% for card in cards %}
                     <tr>
-                        <td class="font-outfit font-bold">{{ card.front }}</td>
-                        <td class="text-wrap">{{ card.back }}</td>
-                        <td>
+                        <td class="card-front-cell" data-label="正面 (英文)">{{ card.front }}</td>
+                        <td class="card-back-cell text-wrap" data-label="背面 (中文)">{{ card.back }}</td>
+                        <td data-label="類型">
                             {% if card.card_type == 'spell' %}
-                                <span class="badge badge-spell-type"><i class="fa-solid fa-keyboard"></i> 拼寫</span>
+                                <span class="badge badge-spell-type">{{ icon('keyboard') }} 拼寫</span>
                             {% else %}
-                                <span class="badge badge-recognize-type"><i class="fa-solid fa-eye"></i> 認得</span>
+                                <span class="badge badge-recognize-type">{{ icon('eye') }} 認得</span>
                             {% endif %}
                         </td>
-                        <td>
-                            {% for dname in card.deck_names %}
-                                <span class="badge badge-deck-name">{{ dname }}</span>
-                            {% else %}
-                                <span class="badge badge-no-deck">無牌組</span>
-                            {% endfor %}
+                        <td data-label="所屬牌組">
+                            <div class="deck-badge-list">
+                                {% for dname in card.deck_names %}
+                                    <span class="badge badge-deck-name">{{ dname }}</span>
+                                {% else %}
+                                    <span class="badge badge-no-deck">無牌組</span>
+                                {% endfor %}
+                            </div>
                         </td>
-                        <td class="text-sm">{{ card.next_review.split('T')[0] if card.next_review else 'N/A' }}</td>
-                        <td class="text-sm">{{ card.reps or 0 }}次 ({{ card.lapses or 0 }}次)</td>
-                        <td>
+                        <td class="tabular-cell" data-label="下次複習">{{ card.next_review.split('T')[0] if card.next_review else 'N/A' }}</td>
+                        <td class="tabular-cell" data-label="複習次數 (錯誤)">{{ card.reps or 0 }}次 ({{ card.lapses or 0 }}次)</td>
+                        <td data-label="操作">
                             <div class="table-actions">
                                 <a href="{{ url_for('edit_card', card_id=card.id, deck_id=deck_id, search=search or none, page=page if page > 1 else none) }}" class="btn btn-xs btn-icon btn-outline-secondary" title="編輯" aria-label="編輯卡片 {{ card.front }}">
-                                    <i class="fa-solid fa-pen"></i>
+                                    {{ icon('edit') }}
                                 </a>
-                                <form action="{{ url_for('delete_card', card_id=card.id) }}" method="POST" class="inline-form" onsubmit="return confirm('確定要刪除這張卡片嗎？');">
+                                <form action="{{ url_for('delete_card', card_id=card.id) }}" method="POST" class="inline-form" data-confirm="確定要刪除這張卡片嗎？" data-confirm-title="刪除記憶卡" data-confirm-ok="確認刪除" data-confirm-tone="danger">
                                     {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='delete-card-csrf-' ~ card.id) }}{% endif %}
                                     <button type="submit" class="btn btn-xs btn-icon btn-outline-danger" title="刪除" aria-label="刪除卡片 {{ card.front }}">
-                                        <i class="fa-solid fa-trash"></i>
+                                        {{ icon('trash') }}
                                     </button>
                                 </form>
                             </div>
@@ -104,13 +117,17 @@
         {% if total_pages > 1 %}
             <div class="pagination">
                 {% if page > 1 %}
-                    <a href="{{ url_for('cards_list', search=search, page=page-1, deck_id=deck_id) }}" class="page-link">&laquo; 上一頁</a>
+                    <a href="{{ url_for('cards_list', search=search, page=page-1, deck_id=deck_id) }}" class="page-link">{{ icon('chevron-left') }} 上一頁</a>
+                {% else %}
+                    <span></span>
                 {% endif %}
 
                 <span class="page-info">第 {{ page }} / {{ total_pages }} 頁 (共 {{ total }} 筆)</span>
 
                 {% if page < total_pages %}
-                    <a href="{{ url_for('cards_list', search=search, page=page+1, deck_id=deck_id) }}" class="page-link">下一頁 &raquo;</a>
+                    <a href="{{ url_for('cards_list', search=search, page=page+1, deck_id=deck_id) }}" class="page-link">下一頁 {{ icon('chevron-right') }}</a>
+                {% else %}
+                    <span></span>
                 {% endif %}
             </div>
         {% endif %}

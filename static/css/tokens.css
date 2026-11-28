@@ -1,0 +1,108 @@
+/* ==========================================================================
+   Editorial Study Desk (靜謐印刷研習室) Design Tokens
+   ========================================================================== */
+
+:root {
+    /* Surfaces & Paper */
+    --bg-canvas: #F7F8F5;
+    --bg-surface: #FFFFFF;
+    --bg-inset: #EEF1EC;
+    --bg-scrim: rgba(16, 20, 18, 0.48);
+    --bg-nav-glass: rgba(255, 255, 255, 0.94);
+
+    /* Ink */
+    --ink-primary: #161B18;
+    --ink-secondary: #546159;
+    --ink-inverse: #FFFFFF;
+
+    /* Brand Accent (Forest Ink) */
+    --brand-accent: #14533C;
+    --brand-accent-hover: #0E3D2C;
+    --brand-accent-tint: #E6F0EC;
+
+    /* Semantic Marks */
+    --mark-cinnabar: #B43B2A;
+    --mark-cinnabar-hover: #962E20;
+    --mark-cinnabar-tint: #FBECE9;
+
+    --mark-ochre: #A16207;
+    --mark-ochre-hover: #854F05;
+    --mark-ochre-tint: #FEF6E6;
+
+    --mark-cerulean: #1D5F8A;
+    --mark-cerulean-hover: #164A6C;
+    --mark-cerulean-tint: #EAF3FA;
+
+    /* Hairline Rules */
+    --rule-hairline: #D8DFD9;
+
+    /* Typography */
+    --font-serif: 'Newsreader', 'Noto Serif TC', Georgia, 'PMingLiU', serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans TC', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    /* Geometry & Layout */
+    --radius-xs: 4px;
+    --radius-sm: 6px;
+    --radius-md: 10px;
+    --radius-lg: 14px;
+    --radius-pill: 9999px;
+
+    --header-height: 64px;
+    --container-max: 1160px;
+
+    /* Subtle Paper Elevation (rules lead, shadows whisper) */
+    --shadow-sheet: 0 1px 2px rgba(22, 27, 24, 0.04);
+    --shadow-modal: 0 12px 32px rgba(16, 20, 18, 0.14);
+    --focus-ring: 0 0 0 3px rgba(20, 83, 60, 0.18);
+
+    /* Motion */
+    --ease-standard: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --duration-fast: 140ms;
+    --duration-base: 220ms;
+}
+
+html.dark-mode {
+    --bg-canvas: #101412;
+    --bg-surface: #171D1A;
+    --bg-inset: #1E2622;
+    --bg-scrim: rgba(6, 9, 7, 0.72);
+    --bg-nav-glass: rgba(23, 29, 26, 0.94);
+
+    --ink-primary: #EDF1EE;
+    --ink-secondary: #95A39B;
+    --ink-inverse: #0E1411;
+
+    --brand-accent: #3CA37A;
+    --brand-accent-hover: #4BB88D;
+    --brand-accent-tint: rgba(60, 163, 122, 0.14);
+
+    --mark-cinnabar: #E06C5A;
+    --mark-cinnabar-hover: #EC8474;
+    --mark-cinnabar-tint: rgba(224, 108, 90, 0.15);
+
+    --mark-ochre: #EAB308;
+    --mark-ochre-hover: #FACC15;
+    --mark-ochre-tint: rgba(234, 179, 8, 0.15);
+
+    --mark-cerulean: #60A5FA;
+    --mark-cerulean-hover: #93C5FD;
+    --mark-cerulean-tint: rgba(96, 165, 250, 0.15);
+
+    --rule-hairline: #27312C;
+
+    --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.45);
+    --focus-ring: 0 0 0 3px rgba(60, 163, 122, 0.24);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+    }
+}

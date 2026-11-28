@@ -1,30 +1,27 @@
-// Global UI Interactions: Theme, Flash Messages, Modals, ARIA Tabs, and Settings Controls
+// Global UI Interactions: Theme, Flash Messages, Modals, Confirm Dialogs, ARIA Tabs, and Settings Controls
 
 (function () {
     const themeToggleBtn = document.getElementById('theme-toggle');
 
-    function updateThemeIcon() {
+    function updateThemeState() {
         if (!themeToggleBtn) return;
         const isDark = document.documentElement.classList.contains('dark-mode');
-        const icon = themeToggleBtn.querySelector('i');
-        if (icon) {
-            icon.className = isDark ? 'fa-solid fa-sun' : 'fa-solid fa-moon';
-        }
         themeToggleBtn.setAttribute('aria-pressed', String(isDark));
     }
 
     if (themeToggleBtn) {
-        updateThemeIcon();
+        updateThemeState();
         themeToggleBtn.addEventListener('click', () => {
             const isDarkMode = document.documentElement.classList.toggle('dark-mode');
-            localStorage.setItem('dark-mode', isDarkMode);
-            updateThemeIcon();
+            localStorage.setItem('dark-mode', String(isDarkMode));
+            updateThemeState();
         });
     }
 
     // Accessible Modal Manager
     let activeModal = null;
     let lastFocusedElement = null;
+    let pendingConfirmForm = null;
 
     function getFocusableElements(container) {
         return Array.from(
@@ -47,6 +44,7 @@
 
         const focusables = getFocusableElements(modal);
         const preferred =
+            modal.querySelector('#confirm-dialog-cancel') ||
             modal.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])') ||
             focusables[0];
         if (preferred) {
@@ -59,6 +57,9 @@
         if (!modal) return;
         modal.classList.remove('show');
         modal.setAttribute('aria-hidden', 'true');
+        if (modal.id === 'confirm-dialog-modal') {
+            pendingConfirmForm = null;
+        }
         if (activeModal === modal) {
             activeModal = null;
         }
@@ -115,6 +116,47 @@
         }
     });
 
+    // Global Form Confirmation Dialog (form[data-confirm])
+    const TONE_CLASSES = ['btn-primary', 'btn-danger', 'btn-warning', 'btn-success'];
+
+    function resolveConfirmButtonClass(tone) {
+        if (tone === 'danger') return 'btn-danger';
+        if (tone === 'warning') return 'btn-warning';
+        if (tone === 'success') return 'btn-success';
+        return 'btn-primary';
+    }
+
+    function openConfirmForForm(form) {
+        const modal = document.getElementById('confirm-dialog-modal');
+        const titleEl = document.getElementById('confirm-dialog-title');
+        const messageEl = document.getElementById('confirm-dialog-message');
+        const okBtn = document.getElementById('confirm-dialog-ok');
+        if (!modal || !titleEl || !messageEl || !okBtn) {
+            return false;
+        }
+
+        titleEl.textContent = form.dataset.confirmTitle || '確認操作';
+        messageEl.textContent = form.dataset.confirm || '確定要執行此操作嗎？';
+        okBtn.textContent = form.dataset.confirmOk || '確定';
+        TONE_CLASSES.forEach((cls) => okBtn.classList.remove(cls));
+        okBtn.classList.add(resolveConfirmButtonClass(form.dataset.confirmTone));
+
+        pendingConfirmForm = form;
+        openModal('confirm-dialog-modal');
+        return true;
+    }
+
+    document.addEventListener('submit', (event) => {
+        const target = event.target;
+        const form = target && typeof target.closest === 'function' ? target.closest('form[data-confirm]') : null;
+        if (!form || form.dataset.confirmed === 'true') {
+            return;
+        }
+
+        event.preventDefault();
+        openConfirmForForm(form);
+    });
+
     // Accessible Tabs (e.g. exams.html)
     function activateTab(tabBtn) {
         const tablist = tabBtn.closest('[role="tablist"]');
@@ -149,6 +191,33 @@
             if (focusables[0]) {
                 requestAnimationFrame(() => focusables[0].focus());
             }
+        }
+
+        // Wire global confirmation OK / Cancel buttons
+        const confirmOkBtn = document.getElementById('confirm-dialog-ok');
+        if (confirmOkBtn) {
+            confirmOkBtn.addEventListener('click', () => {
+                const form = pendingConfirmForm;
+                pendingConfirmForm = null;
+                if (!form) {
+                    closeModal('confirm-dialog-modal');
+                    return;
+                }
+                form.dataset.confirmed = 'true';
+                closeModal('confirm-dialog-modal', { restoreFocus: false });
+                if (typeof form.requestSubmit === 'function') {
+                    form.requestSubmit();
+                } else {
+                    form.submit();
+                }
+            });
+        }
+
+        const confirmCancelBtn = document.getElementById('confirm-dialog-cancel');
+        if (confirmCancelBtn) {
+            confirmCancelBtn.addEventListener('click', () => {
+                closeModal('confirm-dialog-modal');
+            });
         }
 
         // Flash message close button + auto-dismiss

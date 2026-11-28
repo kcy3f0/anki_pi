@@ -1,3 +1,4 @@
+{% from '_icons.html' import icon %}
 <!DOCTYPE html>
 <html lang="zh-Hant">
 <head>
@@ -5,11 +6,13 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}Anki Pi{% endblock %} - Spaced Repetition Web App</title>
-    <!-- Local styles keep the app usable on an isolated intranet. -->
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/icons.css') }}">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}">
+    {% block styles %}{% endblock %}
     <script>
-        // Check local storage for dark mode preference
         if (localStorage.getItem('dark-mode') === 'true') {
             document.documentElement.classList.add('dark-mode');
         }
@@ -19,26 +22,27 @@
     <header class="app-header">
         <div class="header-container">
             <a href="{{ url_for('index') }}" class="app-logo">
-                <i class="fa-solid fa-brain-circuit"></i>
+                {{ icon('brand') }}
                 <span>Anki Pi</span>
             </a>
-            <nav class="app-nav">
+            <nav class="app-nav" aria-label="主導覽">
                 <a href="{{ url_for('index') }}" class="nav-link {% if request.path == '/' %}active{% endif %}">
-                    <i class="fa-solid fa-layer-group"></i> 首頁
+                    {{ icon('home') }} 首頁
                 </a>
                 <a href="{{ url_for('exams_list') }}" class="nav-link {% if request.path.startswith('/exams') %}active{% endif %}">
-                    <i class="fa-solid fa-calendar-days"></i> 考試行程
+                    {{ icon('calendar') }} 考試行程
                 </a>
                 <a href="{{ url_for('cards_list') }}" class="nav-link {% if request.path.startswith('/cards') %}active{% endif %}">
-                    <i class="fa-solid fa-rectangle-list"></i> 卡片管理
+                    {{ icon('cards') }} 卡片管理
                 </a>
                 <a href="{{ url_for('settings') }}" class="nav-link {% if request.path.startswith('/settings') %}active{% endif %}">
-                    <i class="fa-solid fa-sliders"></i> 設定
+                    {{ icon('settings') }} 設定
                 </a>
             </nav>
             <div class="header-actions">
                 <button type="button" id="theme-toggle" class="theme-btn" title="切換主題" aria-label="切換深淺主題" aria-pressed="false">
-                    <i class="fa-solid fa-moon"></i>
+                    {{ icon('sun') }}
+                    {{ icon('moon') }}
                 </button>
             </div>
         </div>
@@ -52,17 +56,15 @@
                         <div class="flash-message flash-{{ category }}" role="alert">
                             <div class="flash-icon">
                                 {% if category == 'success' %}
-                                    <i class="fa-solid fa-circle-check"></i>
-                                {% elif category == 'danger' %}
-                                    <i class="fa-solid fa-circle-exclamation"></i>
-                                {% elif category == 'warning' %}
-                                    <i class="fa-solid fa-triangle-exclamation"></i>
+                                    {{ icon('check') }}
+                                {% elif category in ('danger', 'warning') %}
+                                    {{ icon('alert') }}
                                 {% else %}
-                                    <i class="fa-solid fa-circle-info"></i>
+                                    {{ icon('info') }}
                                 {% endif %}
                             </div>
                             <div class="flash-text">{{ message }}</div>
-                            <button type="button" class="flash-close" aria-label="關閉通知">&times;</button>
+                            <button type="button" class="flash-close" aria-label="關閉通知">{{ icon('x') }}</button>
                         </div>
                     {% endfor %}
                 </div>
@@ -79,24 +81,41 @@
     </footer>
 
     <!-- Mobile Bottom Navigation -->
-    <nav class="mobile-nav">
+    <nav class="mobile-nav" aria-label="行動裝置導覽">
         <a href="{{ url_for('index') }}" class="mobile-nav-link {% if request.path == '/' %}active{% endif %}">
-            <i class="fa-solid fa-layer-group"></i>
+            {{ icon('home') }}
             <span>首頁</span>
         </a>
         <a href="{{ url_for('exams_list') }}" class="mobile-nav-link {% if request.path.startswith('/exams') %}active{% endif %}">
-            <i class="fa-solid fa-calendar-days"></i>
+            {{ icon('calendar') }}
             <span>考試</span>
         </a>
         <a href="{{ url_for('cards_list') }}" class="mobile-nav-link {% if request.path.startswith('/cards') %}active{% endif %}">
-            <i class="fa-solid fa-rectangle-list"></i>
+            {{ icon('cards') }}
             <span>卡片</span>
         </a>
         <a href="{{ url_for('settings') }}" class="mobile-nav-link {% if request.path.startswith('/settings') %}active{% endif %}">
-            <i class="fa-solid fa-sliders"></i>
+            {{ icon('settings') }}
             <span>設定</span>
         </a>
     </nav>
+
+    <!-- Global Accessible Confirmation Dialog -->
+    <div id="confirm-dialog-modal" class="modal modal-confirm" role="alertdialog" aria-modal="true" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message" aria-hidden="true">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 id="confirm-dialog-title">確認操作</h3>
+                <button type="button" class="close-btn" aria-label="關閉" data-modal-close="confirm-dialog-modal">{{ icon('x') }}</button>
+            </div>
+            <div class="modal-body">
+                <p id="confirm-dialog-message" class="modal-confirm-message"></p>
+            </div>
+            <div class="modal-footer">
+                <button type="button" id="confirm-dialog-cancel" class="btn btn-secondary" data-modal-close="confirm-dialog-modal">取消</button>
+                <button type="button" id="confirm-dialog-ok" class="btn btn-primary">確定</button>
+            </div>
+        </div>
+    </div>
 
     <!-- Global Javascript -->
     <script src="{{ url_for('static', filename='js/main.js') }}"></script>

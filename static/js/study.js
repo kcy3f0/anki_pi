@@ -350,6 +350,10 @@ function showNextCard() {
     }
     flipCard.classList.remove('flipped');
     flipCard.classList.remove('can-flip');
+    if (flipCard.dataset) {
+        flipCard.dataset.revealed = 'false';
+        flipCard.dataset.promptSide = 'front';
+    }
     spellResultAlert.classList.add('hidden');
     spellResultAlert.className = 'spell-result-alert hidden';
     spellInput.value = '';
@@ -404,6 +408,11 @@ function showNextCard() {
         showAnswerPanel.classList.remove('hidden');
         flipCard.classList.add('can-flip');
     }
+
+    if (flipCard.dataset) {
+        flipCard.dataset.promptSide = spellShownSide;
+        flipCard.dataset.revealed = 'false';
+    }
 }
 
 function showAnswer() {
@@ -412,6 +421,9 @@ function showAnswer() {
         flipCard.classList.remove('flipped');
     } else {
         flipCard.classList.add('flipped');
+    }
+    if (flipCard.dataset) {
+        flipCard.dataset.revealed = 'true';
     }
     flipCard.classList.remove('can-flip');
     showAnswerPanel.classList.add('hidden');
@@ -427,9 +439,12 @@ function handleSpellingSubmit() {
     spellResultAlert.classList.remove('hidden');
     ratingPanel.classList.remove('hidden');
 
-    // Show front side so the correct answer is visible.
+    // Show front and back together so the correct answer and meaning can be compared.
     flipCard.classList.remove('flipped');
     flipCard.classList.remove('can-flip');
+    if (flipCard.dataset) {
+        flipCard.dataset.revealed = 'true';
+    }
 
     if (userInput === correctWord) {
         spellResultAlert.textContent = '🎉 拼寫正確！';
@@ -546,7 +561,7 @@ function handleRecheckClick(button) {
     if (!button || button.disabled) return;
     button.disabled = true;
     const origHtml = button.innerHTML;
-    button.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> 檢查中...';
+    button.innerHTML = '<span class="btn-spinner" aria-hidden="true"></span> 檢查中...';
     return fetchCards(false).finally(() => {
         button.disabled = false;
         button.innerHTML = origHtml;

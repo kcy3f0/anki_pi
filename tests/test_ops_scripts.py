@@ -29,6 +29,8 @@ class SqliteBackupTests(unittest.TestCase):
         )
 
     def tearDown(self) -> None:
+        self.adapter.close()
+        SqliteAdapter.clear_connections()
         self.temp_dir.cleanup()
 
     def test_backup_rejects_invalid_arguments(self) -> None:
@@ -156,6 +158,8 @@ class SqliteRestoreTests(unittest.TestCase):
         self.adapter.execute("INSERT INTO settings VALUES ('env', 'live')")
 
     def tearDown(self) -> None:
+        self.adapter.close()
+        SqliteAdapter.clear_connections()
         self.temp_dir.cleanup()
 
     def test_restore_rejects_invalid_paths_and_timeout(self) -> None:

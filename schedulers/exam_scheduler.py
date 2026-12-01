@@ -255,8 +255,9 @@ class ExamSchedulerImpl:
         card_earliest: dict[int, datetime] = {}
         for batch in chunked(card_ids):
             placeholders = ",".join("?" for _ in batch)
+            # Placeholders contains only "?" tokens.
             links = cur.execute(
-                f"SELECT card_id, deck_id FROM card_decks WHERE card_id IN ({placeholders})",
+                f"SELECT card_id, deck_id FROM card_decks WHERE card_id IN ({placeholders})",  # nosec B608
                 tuple(batch),
             ).fetchall()
             for link in links:
@@ -298,11 +299,12 @@ class ExamSchedulerImpl:
                 for batch in chunked(card_ids):
                     placeholders = ",".join("?" for _ in batch)
                     rows.extend(
+                        # Placeholders contains only "?" tokens.
                         cur.execute(
                             f"""
                             SELECT id, reps, next_review FROM cards
                             WHERE id IN ({placeholders})
-                            """,
+                            """,  # nosec B608
                             tuple(batch),
                         ).fetchall()
                     )
@@ -471,6 +473,7 @@ class ExamSchedulerImpl:
                 if only_exams:
                     remaining_scope = remaining_total
                 else:
+                    # Static internal SQL fragments and bound parameters only.
                     exam_new_row = conn.execute(
                         f"""
                         {_ACTIVE_EXAM_DECKS_CTE}
@@ -478,7 +481,7 @@ class ExamSchedulerImpl:
                         WHERE {in_any_deck} AND {in_exam_deck}
                           AND (c.reps = 0 OR c.reps IS NULL)
                           AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
-                        """,
+                        """,  # nosec B608
                         (now_str, now_str, now_str),
                     ).fetchone()
                     exam_new_count = exam_new_row["cnt"] if exam_new_row else 0
@@ -529,6 +532,7 @@ class ExamSchedulerImpl:
                 learned_today = self._get_learned_today_count(conn, day_cutoff_utc)
                 remaining_new = max(0, limit_val - learned_today)
 
+            # Static internal SQL fragments and bound parameters only.
             row = conn.execute(
                 f"""
                 {_ACTIVE_EXAM_DECKS_CTE},
@@ -552,7 +556,7 @@ class ExamSchedulerImpl:
                     COALESCE(SUM(CASE WHEN is_exam AND {is_due} THEN 1 ELSE 0 END), 0) AS exam_due_count,
                     COALESCE(SUM(CASE WHEN NOT is_exam AND {is_due} THEN 1 ELSE 0 END), 0) AS general_due_count
                 FROM candidate_cards
-                """,
+                """,  # nosec B608
                 (
                     now_str,
                     now_str,
@@ -615,6 +619,7 @@ class ExamSchedulerImpl:
             remaining_decks: set[int] = set()
             for batch in chunked(expired_ids):
                 placeholders = ",".join("?" for _ in batch)
+                # Placeholders contains only "?" tokens.
                 deck_rows = cur.execute(
                     f"""
                     SELECT deck_id FROM exam_decks WHERE exam_id IN ({placeholders})
@@ -622,13 +627,14 @@ class ExamSchedulerImpl:
                     SELECT df.deck_id FROM deck_folders df
                     JOIN exam_folders ef ON df.folder_id = ef.folder_id
                     WHERE ef.exam_id IN ({placeholders})
-                    """,
+                    """,  # nosec B608
                     tuple(batch) + tuple(batch),
                 ).fetchall()
                 remaining_decks.update(d["deck_id"] for d in deck_rows)
 
+                # Placeholders contains only "?" tokens.
                 cur.execute(
-                    f"UPDATE exams SET processed = 1 WHERE id IN ({placeholders})",
+                    f"UPDATE exams SET processed = 1 WHERE id IN ({placeholders})",  # nosec B608
                     tuple(batch),
                 )
 
@@ -650,11 +656,12 @@ class ExamSchedulerImpl:
                         card_id_set: set[int] = set()
                         for batch in chunked(overlap):
                             placeholders = ",".join("?" for _ in batch)
+                            # Placeholders contains only "?" tokens.
                             card_rows = cur.execute(
                                 f"""
                                 SELECT DISTINCT card_id FROM card_decks
                                 WHERE deck_id IN ({placeholders})
-                                """,
+                                """,  # nosec B608
                                 tuple(batch),
                             ).fetchall()
                             card_id_set.update(c["card_id"] for c in card_rows)
@@ -693,6 +700,7 @@ class ExamSchedulerImpl:
             for batch in chunked(exam_ids):
                 placeholders = ",".join("?" for _ in batch)
                 batch_params = tuple(batch)
+                # Placeholders contains only "?" tokens across all three queries.
                 exam_deck_rows.extend(
                     conn.execute(
                         f"""
@@ -701,7 +709,7 @@ class ExamSchedulerImpl:
                         JOIN decks d ON d.id = ed.deck_id
                         WHERE ed.exam_id IN ({placeholders})
                         ORDER BY d.id
-                        """,
+                        """,  # nosec B608
                         batch_params,
                     ).fetchall()
                 )
@@ -713,7 +721,7 @@ class ExamSchedulerImpl:
                         JOIN folders f ON f.id = ef.folder_id
                         WHERE ef.exam_id IN ({placeholders})
                         ORDER BY f.id
-                        """,
+                        """,  # nosec B608
                         batch_params,
                     ).fetchall()
                 )
@@ -737,7 +745,7 @@ class ExamSchedulerImpl:
                         ) AS exam_cards
                         JOIN cards c ON c.id = exam_cards.card_id
                         GROUP BY exam_cards.exam_id
-                        """,
+                        """,  # nosec B608
                         batch_params + batch_params,
                     ).fetchall()
                 )

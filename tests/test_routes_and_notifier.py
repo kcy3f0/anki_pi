@@ -105,7 +105,8 @@ class RouteSecurityAndErrorTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     importlib.reload(cfg)
 
-            os.environ["SECRET_KEY"] = "prod-secret"
+            # Test-only dummy secret for config reload verification.
+            os.environ["SECRET_KEY"] = "prod-secret"  # nosec B105
             os.environ["FLASK_DEBUG"] = "False"
             importlib.reload(cfg)
             self.assertEqual(cfg.Config.SEND_FILE_MAX_AGE_DEFAULT, 3600)
@@ -331,6 +332,20 @@ class StudySettingsAndExamRoutesTests(unittest.TestCase):
             self.assertEqual(r.status_code, expected_status, msg=repr(body))
 
     def test_settings_routes_and_revlog_export(self) -> None:
+        orig_settings = {
+            key: db.get_setting(key)
+            for key in ("fsrs_weights", "desired_retention", "daily_new_limit")
+        }
+
+        def _restore_settings() -> None:
+            for key, value in orig_settings.items():
+                if value is None:
+                    db._adapter.execute("DELETE FROM settings WHERE key = ?", (key,))
+                else:
+                    db.set_setting(key, value)
+
+        self.addCleanup(_restore_settings)
+
         deck_id = db.create_deck("Settings Deck")
         card_id, _ = db.add_card("settings-word", "設定", "recognize", [deck_id])
         db.submit_card_review(card_id, 3, "settings-req-1")

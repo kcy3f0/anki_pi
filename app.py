@@ -822,4 +822,5 @@ def delete_exam(exam_id):
 
 if __name__ == "__main__":
     debug_mode = os.environ.get("FLASK_DEBUG", "False").lower() in ("true", "1")
-    app.run(host="0.0.0.0", port=10000, debug=debug_mode)
+    # Intentional LAN/Pi dev entrypoint binding on all interfaces.
+    app.run(host="0.0.0.0", port=10000, debug=debug_mode)  # nosec B104

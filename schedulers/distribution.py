@@ -44,9 +44,10 @@ def schedule_card_batch(
 
     slots = max(1, slots)
     shuffled = list(card_ids)
-    random.shuffle(shuffled)
+    # Non-cryptographic card scheduling shuffle and jitter.
+    random.shuffle(shuffled)  # nosec B311
     start_offset = (
-        random.randrange(slots)
+        random.randrange(slots)  # nosec B311
         if random_start_when_under_slots and len(shuffled) < slots
         else 0
     )
@@ -56,7 +57,7 @@ def schedule_card_batch(
         jitter_minutes = (
             0
             if (zero_jitter_on_day_zero and day_offset == 0)
-            else random.randint(0, 60)
+            else random.randint(0, 60)  # nosec B311
         )
         scheduled_dt = now + timedelta(days=day_offset, minutes=jitter_minutes)
         if scheduled_dt >= cap_date:
@@ -82,6 +83,7 @@ def distribute_new_cards_for_active_exams(
 
     for batch in chunked(unique_ids):
         placeholders = ",".join("?" for _ in batch)
+        # Placeholders contains only "?" tokens.
         rows = conn.execute(
             f"""
             SELECT c.id AS card_id, e.id AS exam_id, e.date AS exam_date
@@ -101,7 +103,7 @@ def distribute_new_cards_for_active_exams(
             ) e ON e.deck_id = cd.deck_id
             WHERE c.id IN ({placeholders})
               AND (c.reps = 0 OR c.reps IS NULL)
-            """,
+            """,  # nosec B608
             (now_str, now_str, *batch),
         ).fetchall()
 

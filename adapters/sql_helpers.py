@@ -41,6 +41,7 @@ def fetch_card_decks(
 
     for batch in chunked(list(card_ids)):
         placeholders = ",".join("?" for _ in batch)
+        # Placeholders contains only "?" tokens.
         rows = conn.execute(
             f"""
             SELECT cd.card_id, d.id AS deck_id, d.name
@@ -48,7 +49,7 @@ def fetch_card_decks(
             JOIN decks d ON d.id = cd.deck_id
             WHERE cd.card_id IN ({placeholders})
             ORDER BY d.id
-            """,
+            """,  # nosec B608
             tuple(batch),
         ).fetchall()
         for row in rows:

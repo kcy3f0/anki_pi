@@ -109,9 +109,9 @@ def test_exam_scheduling():
 
         # Verify that all next_reviews are before the exam date
         for dt in dates:
-            assert (
-                dt < exam_1_date
-            ), f"Review date {dt} is not before exam date {exam_1_date}!"
+            assert dt < exam_1_date, (
+                f"Review date {dt} is not before exam date {exam_1_date}!"
+            )
         print("[PASS] Verification successful: All cards scheduled before Exam 1.")
 
         # 3. Test submit_card_review cap
@@ -128,9 +128,9 @@ def test_exam_scheduling():
 
         # Cap date is exam_1_date - 1 day
         expected_cap = exam_1_date - timedelta(days=1)
-        assert next_review_dt <= expected_cap + timedelta(
-            seconds=5
-        ), f"Review date {next_review_dt} is not capped correctly to {expected_cap}!"
+        assert next_review_dt <= expected_cap + timedelta(seconds=5), (
+            f"Review date {next_review_dt} is not capped correctly to {expected_cap}!"
+        )
         print(
             "[PASS] Verification successful: submit_card_review next_review is capped correctly."
         )
@@ -184,9 +184,9 @@ def test_exam_scheduling():
             print(f"  Card ID {c['id']}: next_review = {c['next_review']}")
 
         for dt in dates_2:
-            assert (
-                dt < exam_2_date
-            ), f"Review date {dt} is not before Exam 2 date {exam_2_date}!"
+            assert dt < exam_2_date, (
+                f"Review date {dt} is not before Exam 2 date {exam_2_date}!"
+            )
         print(
             "[PASS] Verification successful: All cards redistributed/scheduled before Exam 2."
         )
@@ -197,9 +197,9 @@ def test_exam_scheduling():
         next_review_dt_2 = db.parse_db_datetime(next_review_str_2)
         assert next_review_dt_2 is not None
         expected_cap_2 = exam_2_date - timedelta(days=1)
-        assert (
-            next_review_dt_2 <= expected_cap_2 + timedelta(seconds=5)
-        ), f"Review date {next_review_dt_2} is not capped correctly to {expected_cap_2}!"
+        assert next_review_dt_2 <= expected_cap_2 + timedelta(seconds=5), (
+            f"Review date {next_review_dt_2} is not capped correctly to {expected_cap_2}!"
+        )
         print("[PASS] Verification successful: Card review capped targeting Exam 2.")
 
     finally:
@@ -334,9 +334,9 @@ def test_exam_scheduling_new_cards_cutoff():
         print(
             f"get_study_cards returned {len(new_study)} new cards for today (Expected: {expected_count_1})."
         )
-        assert (
-            len(new_study) == expected_count_1
-        ), f"Expected {expected_count_1} new cards today, got {len(new_study)}"
+        assert len(new_study) == expected_count_1, (
+            f"Expected {expected_count_1} new cards today, got {len(new_study)}"
+        )
 
         # Verify distribute_exam_cards schedule
         conn = db.get_db_connection()
@@ -356,22 +356,22 @@ def test_exam_scheduling_new_cards_cutoff():
             assert dt is not None
             print(f"  New card {row['id']}: next_review = {row['next_review']}")
             if days_to_cutoff_1 > 0:
-                assert (
-                    dt < cutoff_date_1
-                ), f"New card {row['id']} scheduled at {dt} is not before cutoff {cutoff_date_1}"
+                assert dt < cutoff_date_1, (
+                    f"New card {row['id']} scheduled at {dt} is not before cutoff {cutoff_date_1}"
+                )
             else:
-                assert (
-                    dt < db_exam_date_1
-                ), f"New card {row['id']} scheduled at {dt} is not before exam {db_exam_date_1}"
+                assert dt < db_exam_date_1, (
+                    f"New card {row['id']} scheduled at {dt} is not before exam {db_exam_date_1}"
+                )
 
         print("Checking late cards schedule dates (should be before exam date):")
         for row in scheduled_late:
             dt = db.parse_db_datetime(row["next_review"])
             assert dt is not None
             print(f"  Late card {row['id']}: next_review = {row['next_review']}")
-            assert (
-                dt < db_exam_date_1
-            ), f"Late card {row['id']} scheduled at {dt} is not before exam {db_exam_date_1}"
+            assert dt < db_exam_date_1, (
+                f"Late card {row['id']} scheduled at {dt} is not before exam {db_exam_date_1}"
+            )
 
         # Delete Exam 1 to test Case 2
         print("Removing Exam 1 to test Case 2...")
@@ -425,9 +425,9 @@ def test_exam_scheduling_new_cards_cutoff():
         print(
             f"get_study_cards returned {len(new_study_2)} new cards for today (Expected: {expected_count_2})."
         )
-        assert (
-            len(new_study_2) == expected_count_2
-        ), f"Expected {expected_count_2} new cards today, got {len(new_study_2)}"
+        assert len(new_study_2) == expected_count_2, (
+            f"Expected {expected_count_2} new cards today, got {len(new_study_2)}"
+        )
 
         # Verify distribute_exam_cards schedule
         conn = db.get_db_connection()
@@ -444,9 +444,9 @@ def test_exam_scheduling_new_cards_cutoff():
             dt = db.parse_db_datetime(row["next_review"])
             assert dt is not None
             print(f"  New card {row['id']}: next_review = {row['next_review']}")
-            assert (
-                dt < db_exam_date_2
-            ), f"New card {row['id']} scheduled at {dt} is not before exam {db_exam_date_2}"
+            assert dt < db_exam_date_2, (
+                f"New card {row['id']} scheduled at {dt} is not before exam {db_exam_date_2}"
+            )
 
         print("[PASS] Cutoff logic integration tests passed successfully.")
 
@@ -625,15 +625,15 @@ def test_today_counters():
         print(f"Stats returned: {stats}")
 
         # Check that we have at least 1 in exams and 1 in general
-        assert (
-            stats["exam_total"] >= 1
-        ), "Exam deck cards should be counted in exam_total!"
-        assert (
-            stats["general_total"] >= 1
-        ), "General deck cards should be counted in general_total!"
-        assert (
-            stats["today_total"] == stats["exam_total"] + stats["general_total"]
-        ), "today_total should sum exam_total and general_total!"
+        assert stats["exam_total"] >= 1, (
+            "Exam deck cards should be counted in exam_total!"
+        )
+        assert stats["general_total"] >= 1, (
+            "General deck cards should be counted in general_total!"
+        )
+        assert stats["today_total"] == stats["exam_total"] + stats["general_total"], (
+            "today_total should sum exam_total and general_total!"
+        )
 
         # 5. Get cards list
         exam_new_cards, exam_due_cards = db.get_today_cards(only_exams=True)
@@ -647,15 +647,15 @@ def test_today_counters():
         print(f"General fronts: {general_fronts}")
 
         assert "today_exam_w1" in exam_fronts, "today_exam_w1 must be in exam cards!"
-        assert (
-            "today_general_w1" in general_fronts
-        ), "today_general_w1 must be in general cards!"
-        assert (
-            "today_exam_w1" not in general_fronts
-        ), "today_exam_w1 must NOT be in general cards!"
-        assert (
-            "today_general_w1" not in exam_fronts
-        ), "today_general_w1 must NOT be in exam cards!"
+        assert "today_general_w1" in general_fronts, (
+            "today_general_w1 must be in general cards!"
+        )
+        assert "today_exam_w1" not in general_fronts, (
+            "today_exam_w1 must NOT be in general cards!"
+        )
+        assert "today_general_w1" not in exam_fronts, (
+            "today_general_w1 must NOT be in exam cards!"
+        )
 
         print("[PASS] Today counters test successfully verified.")
 
@@ -890,9 +890,9 @@ def test_desired_retention_scheduling():
         print(f"Desired Retention 0.99 -> Next Review: {c2_due}")
 
         # Retention 0.99 will have a much shorter interval than 0.70
-        assert (
-            c2_due < c1_due
-        ), f"Retention 0.99 due ({c2_due}) should be earlier than 0.70 due ({c1_due})"
+        assert c2_due < c1_due, (
+            f"Retention 0.99 due ({c2_due}) should be earlier than 0.70 due ({c1_due})"
+        )
         print(
             "[PASS] Verification successful: Higher retention results in shorter review intervals."
         )
@@ -1054,9 +1054,9 @@ def test_fsrs_scheduling_fixes():
         # Card A (Review) should be due because it's due within today's rollover limit
         # Card B (Learning) should NOT be due because it requires waiting 10 minutes
         assert card_a_id in due_ids, "Review card scheduled for later today is not due!"
-        assert (
-            card_b_id not in due_ids
-        ), "Learning card scheduled for 10 minutes from now is due prematurely!"
+        assert card_b_id not in due_ids, (
+            "Learning card scheduled for 10 minutes from now is due prematurely!"
+        )
         print("[PASS] Verification successful: Rollover due logic behaves correctly.")
 
     finally:
@@ -1105,25 +1105,25 @@ def test_daily_new_limit_behavior():
         # 1. When daily_new_limit is 0 (unlimited), all 25 cards should be returned
         db.set_setting("daily_new_limit", "0")
         res_0 = db.get_study_cards(deck_id=deck_id)
-        assert (
-            len(res_0.new_cards) == 25
-        ), f"Expected 25 cards for limit=0, got {len(res_0.new_cards)}"
+        assert len(res_0.new_cards) == 25, (
+            f"Expected 25 cards for limit=0, got {len(res_0.new_cards)}"
+        )
         print("[PASS] Limit=0 correctly returns all 25 new cards.")
 
         # 2. When daily_new_limit is 10, exactly 10 cards should be returned
         db.set_setting("daily_new_limit", "10")
         res_10 = db.get_study_cards(deck_id=deck_id)
-        assert (
-            len(res_10.new_cards) == 10
-        ), f"Expected 10 cards for limit=10, got {len(res_10.new_cards)}"
+        assert len(res_10.new_cards) == 10, (
+            f"Expected 10 cards for limit=10, got {len(res_10.new_cards)}"
+        )
         print("[PASS] Limit=10 correctly caps new cards to 10.")
 
         # 3. Setting back to 0 should restore unlimited
         db.set_setting("daily_new_limit", "0")
         res_reset = db.get_study_cards(deck_id=deck_id)
-        assert (
-            len(res_reset.new_cards) == 25
-        ), f"Expected 25 cards for limit=0, got {len(res_reset.new_cards)}"
+        assert len(res_reset.new_cards) == 25, (
+            f"Expected 25 cards for limit=0, got {len(res_reset.new_cards)}"
+        )
         print("[PASS] Resetting limit=0 correctly restores unlimited.")
 
     finally:
@@ -1178,9 +1178,9 @@ def test_next_due_at_calculation():
         res = db.get_study_cards(deck_id=deck_id)
         assert len(res.new_cards) == 0, "Should have 0 new cards"
         assert len(res.due_cards) == 0, "Should have 0 due cards right now"
-        assert (
-            res.next_due_at is not None
-        ), "next_due_at should be computed for today's card"
+        assert res.next_due_at is not None, (
+            "next_due_at should be computed for today's card"
+        )
 
         dt = db.parse_db_datetime(res.next_due_at)
         assert dt is not None

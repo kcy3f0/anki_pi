@@ -11,6 +11,7 @@
 }
 
 html {
+    background-color: var(--bg-canvas);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -92,8 +93,6 @@ a:hover {
     position: sticky;
     top: 0;
     z-index: 100;
-    transition: background-color var(--duration-base) var(--ease-standard),
-                border-color var(--duration-base) var(--ease-standard);
 }
 
 .header-container {
@@ -364,6 +363,13 @@ body.study-page .app-content {
     cursor: not-allowed;
 }
 
+.btn.is-submitting,
+button.is-submitting,
+input[type="submit"].is-submitting {
+    opacity: 0.72;
+    cursor: wait;
+}
+
 .btn-sm {
     padding: 6px 12px;
     font-size: 0.84rem;
@@ -387,8 +393,8 @@ body.study-page .app-content {
 
 .btn-icon {
     padding: 7px;
-    min-width: 32px;
-    min-height: 32px;
+    min-width: 36px;
+    min-height: 36px;
 }
 
 .btn-primary {
@@ -547,7 +553,8 @@ a.badge:hover {
     margin-bottom: 18px;
 }
 
-.form-group label {
+.form-group label,
+.form-group .form-group-label {
     display: block;
     font-weight: 600;
     margin-bottom: 6px;
@@ -617,13 +624,16 @@ a.badge:hover {
     align-items: center;
     justify-content: center;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
     z-index: 1000;
-    transition: opacity var(--duration-base) var(--ease-standard);
+    transition: opacity var(--duration-base) var(--ease-standard),
+                visibility var(--duration-base) var(--ease-standard);
 }
 
 .modal.show {
     opacity: 1;
+    visibility: visible;
     pointer-events: auto;
 }
 
@@ -771,6 +781,7 @@ a.badge:hover {
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
     gap: 12px;
     margin-bottom: 22px;
     border-bottom: 1px solid var(--rule-hairline);
@@ -783,6 +794,8 @@ a.badge:hover {
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .form-actions {
@@ -816,6 +829,18 @@ a.badge:hover {
    ========================================================================== */
 .hidden {
     display: none !important;
+}
+
+.sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
 }
 
 .inline-form {
@@ -943,6 +968,22 @@ a.badge:hover {
         flex: 1 1 calc(50% - 5px);
         padding: 9px 12px;
         font-size: 0.86rem;
+    }
+
+    .btn-icon {
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    .btn-xs {
+        min-height: 38px;
+        padding: 6px 11px;
+    }
+
+    .btn-xs.btn-icon {
+        min-width: 44px;
+        min-height: 44px;
+        padding: 8px;
     }
 
     .app-footer {

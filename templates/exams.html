@@ -4,7 +4,7 @@
 {% block title %}考試行程 - 儀表板{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}
@@ -59,7 +59,7 @@
                             </div>
 
                             <!-- Progress Bar -->
-                            <div class="progress-bar-container">
+                            <div class="progress-bar-container" role="progressbar" aria-label="準備進度" aria-valuenow="{{ exam.progress_percent }}" aria-valuemin="0" aria-valuemax="100">
                                 <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%;"></div>
                             </div>
 
@@ -94,7 +94,7 @@
     </section>
 
     <!-- Right Section: Management Forms -->
-    {% set import_tab_active = import_form.errors|length > 0 %}
+    {% set import_tab_active = (active_exam_tab|default('') == 'import') or (import_form.errors|length > 0) %}
     <section class="dashboard-section unassigned-section">
         <h2>{{ icon('sliders') }} 管理與新增</h2>
 

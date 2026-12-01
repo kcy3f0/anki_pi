@@ -21,6 +21,8 @@ let queueConfirmed = false;
 let lastFetchAt = 0;
 let activeFetchPromise = null;
 let lastRetryAction = null;
+let cardShownAt = null;
+let pendingReview = null;
 
 const csrfMeta = document.querySelector('meta[name="csrf-token"]');
 const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
@@ -39,6 +41,7 @@ const dictBtnBack = document.getElementById('dict-btn-back');
 const showAnswerPanel = document.getElementById('show-answer-panel');
 const btnShowAnswer = document.getElementById('btn-show-answer');
 const ratingPanel = document.getElementById('rating-panel');
+const ratingButtons = Array.from(document.querySelectorAll('.btn-rating'));
 
 const spellPanel = document.getElementById('spell-panel');
 const spellInput = document.getElementById('spell-input');
@@ -58,6 +61,31 @@ const errorBanner = document.getElementById('study-error-banner');
 const errorBannerText = document.getElementById('study-error-text');
 const errorRetryBtn = document.getElementById('study-error-retry');
 const errorDismissBtn = document.getElementById('study-error-dismiss');
+
+function setRatingButtonsSubmitting(submitting, activeRating = null) {
+    ratingButtons.forEach((btn) => {
+        btn.disabled = submitting;
+        const btnRating = btn.dataset?.rating || (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-rating') : '') || '';
+        const isTarget = submitting && activeRating != null && btnRating === String(activeRating);
+        btn.classList.toggle('is-loading', isTarget);
+        if (typeof btn.setAttribute === 'function' && typeof btn.removeAttribute === 'function') {
+            if (isTarget) {
+                btn.setAttribute('aria-busy', 'true');
+            } else {
+                btn.removeAttribute('aria-busy');
+            }
+        }
+    });
+}
+
+function normalizeSpellText(value) {
+    if (value == null) return '';
+    return String(value)
+        .replace(/[\u2018\u2019\u02BC\u2032]/g, "'")
+        .trim()
+        .replace(/\s+/g, ' ')
+        .toLowerCase();
+}
 
 function escapeHtml(unsafe) {
     if (unsafe == null) return '';
@@ -157,7 +185,7 @@ function fetchCards(isBackground = false) {
                 renderEmptyOrWaitingState();
                 waitingMessage.textContent = '無法確認剩餘卡片，請重新檢查。';
             }
-            if (!isBackground) {
+            if (!isBackground || (!currentCard && activeQueue.length === 0)) {
                 const msg = err && err.name === 'AbortError'
                     ? '載入記憶卡逾時，請檢查網路連線後重試。'
                     : (err && err.message ? `載入記憶卡失敗：${err.message}` : '載入記憶卡失敗，請重試。');
@@ -275,23 +303,32 @@ function renderEmptyOrWaitingState() {
 
     if (nextDueAt) {
         const targetTime = new Date(nextDueAt).getTime();
-        const now = Date.now();
-        const diffSeconds = Math.round((targetTime - now) / 1000);
+        if (!Number.isNaN(targetTime)) {
+            const now = Date.now();
+            const diffSeconds = Math.round((targetTime - now) / 1000);
 
-        if (diffSeconds > 0) {
             completeFinishedState.classList.add('hidden');
             completeWaitingState.classList.remove('hidden');
-            updateCountdownDisplay(targetTime);
 
-            countdownTimer = setInterval(() => {
-                const remaining = updateCountdownDisplay(targetTime);
-                if (remaining <= 0) {
-                    clearInterval(countdownTimer);
-                    countdownTimer = null;
-                    waitingMessage.textContent = '卡片已到期，正在載入...';
-                    fetchCards(false);
+            if (diffSeconds > 0) {
+                updateCountdownDisplay(targetTime);
+
+                countdownTimer = setInterval(() => {
+                    const remaining = updateCountdownDisplay(targetTime);
+                    if (remaining <= 0) {
+                        clearInterval(countdownTimer);
+                        countdownTimer = null;
+                        waitingMessage.textContent = '卡片已到期，正在載入...';
+                        fetchCards(false);
+                    }
+                }, 1000);
+            } else {
+                waitingTimerDisplay.textContent = '00:00';
+                waitingMessage.textContent = '卡片即將到期，正在向伺服器確認…';
+                if (typeof document !== 'undefined' && !document.hidden && !pollTimer) {
+                    startAutoPolling();
                 }
-            }, 1000);
+            }
             return;
         }
     }
@@ -348,7 +385,6 @@ function showNextCard() {
     if (studyLoadingState) {
         studyLoadingState.classList.add('hidden');
     }
-    flipCard.classList.remove('flipped');
     flipCard.classList.remove('can-flip');
     if (flipCard.dataset) {
         flipCard.dataset.revealed = 'false';
@@ -358,12 +394,13 @@ function showNextCard() {
     spellResultAlert.className = 'spell-result-alert hidden';
     spellInput.value = '';
     reviewSubmitting = false;
-    document.querySelectorAll('.btn-rating').forEach((btn) => {
-        btn.disabled = false;
-    });
+    pendingReview = null;
+    cardShownAt = null;
+    setRatingButtonsSubmitting(false);
 
     if (activeQueue.length === 0) {
         currentCard = null;
+        if (dictBtnBack) dictBtnBack.hidden = true;
         updateProgressUI();
         renderEmptyOrWaitingState();
         fetchCards(true);
@@ -374,6 +411,7 @@ function showNextCard() {
     interactionPanel.classList.remove('hidden');
 
     currentCard = activeQueue.shift();
+    cardShownAt = Date.now();
     updateProgressUI();
 
     frontText.textContent = currentCard.front;
@@ -395,7 +433,6 @@ function showNextCard() {
         spellShownSide = Math.random() < 0.5 ? 'front' : 'back';
 
         if (spellShownSide === 'back') {
-            flipCard.classList.add('flipped');
             spellPanel.classList.remove('hidden');
             showAnswerPanel.classList.add('hidden');
             requestAnimationFrame(() => spellInput.focus());
@@ -409,6 +446,10 @@ function showNextCard() {
         flipCard.classList.add('can-flip');
     }
 
+    if (dictBtnBack) {
+        dictBtnBack.hidden = spellShownSide === 'back';
+    }
+
     if (flipCard.dataset) {
         flipCard.dataset.promptSide = spellShownSide;
         flipCard.dataset.revealed = 'false';
@@ -417,11 +458,6 @@ function showNextCard() {
 
 function showAnswer() {
     if (!currentCard || showAnswerPanel.classList.contains('hidden')) return;
-    if (spellShownSide === 'back') {
-        flipCard.classList.remove('flipped');
-    } else {
-        flipCard.classList.add('flipped');
-    }
     if (flipCard.dataset) {
         flipCard.dataset.revealed = 'true';
     }
@@ -432,15 +468,25 @@ function showAnswer() {
 
 function handleSpellingSubmit() {
     if (spellPanel.classList.contains('hidden') || !currentCard) return;
-    const userInput = spellInput.value.trim().toLowerCase();
-    const correctWord = currentCard.front.trim().toLowerCase();
+    const userInput = normalizeSpellText(spellInput.value);
+    if (!userInput) {
+        spellResultAlert.textContent = '請先輸入英文拼寫後再送出答案。';
+        spellResultAlert.className = 'spell-result-alert spell-error';
+        spellResultAlert.classList.remove('hidden');
+        spellInput.focus();
+        return;
+    }
 
+    const correctWord = normalizeSpellText(currentCard.front);
+
+    if (typeof spellInput.blur === 'function') {
+        spellInput.blur();
+    }
     spellPanel.classList.add('hidden');
     spellResultAlert.classList.remove('hidden');
     ratingPanel.classList.remove('hidden');
 
     // Show front and back together so the correct answer and meaning can be compared.
-    flipCard.classList.remove('flipped');
     flipCard.classList.remove('can-flip');
     if (flipCard.dataset) {
         flipCard.dataset.revealed = 'true';
@@ -468,12 +514,25 @@ function submitReview(rating) {
     queueVersion++;
     hideErrorBanner();
     const reviewedCardId = currentCard.id;
-    const reviewRequestId = (globalThis.crypto && crypto.randomUUID)
-        ? crypto.randomUUID()
-        : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    document.querySelectorAll('.btn-rating').forEach((btn) => {
-        btn.disabled = true;
-    });
+    const isRetrySameReview = pendingReview &&
+        pendingReview.cardId === reviewedCardId &&
+        pendingReview.rating === rating;
+    const reviewRequestId = isRetrySameReview
+        ? pendingReview.requestId
+        : ((globalThis.crypto && crypto.randomUUID)
+            ? crypto.randomUUID()
+            : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
+    const duration = isRetrySameReview
+        ? pendingReview.duration
+        : (cardShownAt != null ? Math.max(0, Math.round(Date.now() - cardShownAt)) : 0);
+    pendingReview = {
+        cardId: reviewedCardId,
+        rating,
+        requestId: reviewRequestId,
+        duration,
+    };
+
+    setRatingButtonsSubmitting(true, rating);
 
     const timeout = createFetchTimeout();
     const fetchOptions = {
@@ -486,6 +545,7 @@ function submitReview(rating) {
             card_id: reviewedCardId,
             rating: rating,
             request_id: reviewRequestId,
+            duration: duration,
         }),
     };
     if (timeout.signal) {
@@ -510,6 +570,7 @@ function submitReview(rating) {
             // Always remove the answered card. FSRS has already returned its
             // next due time; immediately re-queueing Again would bypass the
             // Learning/Relearning delay calculated by the scheduler.
+            pendingReview = null;
             activeQueue = activeQueue.filter((card) => card.id !== reviewedCardId);
             queueConfirmed = false;
             queueVersion++;
@@ -520,11 +581,10 @@ function submitReview(rating) {
         .catch((err) => {
             console.error(err);
             reviewSubmitting = false;
-            document.querySelectorAll('.btn-rating').forEach((btn) => {
-                btn.disabled = false;
-            });
+            setRatingButtonsSubmitting(false);
 
             if (err.status === 409) {
+                pendingReview = null;
                 activeQueue = activeQueue.filter((card) => card.reps > 0);
                 const hadDueCards = activeQueue.length > 0;
                 currentCard = null;
@@ -589,11 +649,17 @@ function handleGlobalKeydown(e) {
     if (isTyping(activeEl) || isTyping(targetEl)) return;
 
     if (e.key === ' ' || e.key === 'Spacebar') {
-        const isInteractiveFocus = activeEl && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'A');
+        const isDictBtnFocus = activeEl && (activeEl.id === 'dict-btn' || activeEl.id === 'dict-btn-back');
+        const isInteractiveFocus = activeEl && !isDictBtnFocus && (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'A');
         if (isInteractiveFocus) return;
         if (!showAnswerPanel.classList.contains('hidden')) {
             e.preventDefault();
+            if (isDictBtnFocus && typeof activeEl.blur === 'function') {
+                activeEl.blur();
+            }
             showAnswer();
+        } else if (!ratingPanel.classList.contains('hidden')) {
+            e.preventDefault();
         }
         return;
     }
@@ -623,21 +689,31 @@ function setupEventListeners() {
 
     spellSubmitBtn.addEventListener('click', handleSpellingSubmit);
     spellInput.addEventListener('keydown', handleSpellInputKeydown);
+    spellInput.addEventListener('input', () => {
+        if (!spellPanel.classList.contains('hidden')) {
+            spellResultAlert.classList.add('hidden');
+        }
+    });
 
     const openDictLink = () => {
         if (!currentCard || !currentCard.front) return;
+        if (flipCard?.dataset?.promptSide === 'back' && flipCard?.dataset?.revealed !== 'true') {
+            return;
+        }
         openDictionary(currentCard.front);
     };
     dictBtn.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (typeof dictBtn.blur === 'function') dictBtn.blur();
         openDictLink();
     });
     dictBtnBack.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (typeof dictBtnBack.blur === 'function') dictBtnBack.blur();
         openDictLink();
     });
 
-    document.querySelectorAll('.btn-rating').forEach((btn) => {
+    ratingButtons.forEach((btn) => {
         btn.addEventListener('click', () => {
             const rating = Number.parseInt(btn.getAttribute('data-rating'), 10);
             submitReview(rating);

@@ -3,7 +3,7 @@
     ('add-card-modal', '新增卡片', 'plus', card_form, 'add_card'),
     ('import-cards-modal', 'CSV 匯入', 'import', import_form, 'import_csv')
 ] %}
-<div id="{{ modal_id }}" class="modal{% if active_modal == modal_id %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="{{ modal_id }}-title" aria-hidden="{{ 'false' if active_modal == modal_id else 'true' }}">
+<div id="{{ modal_id }}" class="modal{% if active_modal == modal_id %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="{{ modal_id }}-title" aria-hidden="{{ 'false' if active_modal == modal_id else 'true' }}"{% if active_modal != modal_id %} inert{% endif %}>
     <div class="modal-content">
         <div class="modal-header">
             <h3 id="{{ modal_id }}-title">{{ icon(modal_icon) }} {{ modal_title }}</h3>
@@ -11,12 +11,13 @@
         </div>
         <form action="{{ url_for(endpoint, deck_id=deck_id|default(none), search=(search|default(none)) or none) }}" method="POST">
             <div class="modal-body">
+                {% if modal_source|default('') == 'index' %}<input type="hidden" name="source" value="index">{% endif %}
                 {% if modal_form.csrf_token is defined %}{{ modal_form.csrf_token(id=modal_id ~ '-csrf') }}{% endif %}
                 {% for field in modal_form if field.name != 'csrf_token' %}
                 <div class="form-group">
-                    <label for="{{ modal_id }}-{{ field.name }}">{{ field.label.text }}</label>
                     {% if field.name == 'decks' %}
-                    <div class="checkbox-list">
+                    <span class="form-group-label" id="{{ modal_id }}-{{ field.name }}-label">{{ field.label.text }}</span>
+                    <div class="checkbox-list" role="group" aria-labelledby="{{ modal_id }}-{{ field.name }}-label">
                         {% for value, label in field.choices %}
                         <label class="checkbox-label">
                             <input type="checkbox" name="decks" value="{{ value }}" {% if value in (field.data or []) %}checked{% endif %}> {{ label }}
@@ -24,6 +25,7 @@
                         {% else %}<p class="text-muted">請先建立至少一個牌組。</p>{% endfor %}
                     </div>
                     {% else %}
+                        <label for="{{ modal_id }}-{{ field.name }}">{{ field.label.text }}</label>
                         {{ field(class='form-control', id=modal_id ~ '-' ~ field.name) }}
                     {% endif %}
                     {% for error in field.errors %}<p class="text-danger text-sm" role="alert">{{ error }}</p>{% endfor %}

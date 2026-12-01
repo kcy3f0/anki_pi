@@ -10,8 +10,10 @@ function page() {
     function element(id) {
         if (!elements.has(id)) {
             const classes = new Set();
+            const attrs = new Map();
             const listeners = {};
             elements.set(id, {
+                id,
                 classList: {
                     add: x => classes.add(x),
                     remove: x => classes.delete(x),
@@ -33,17 +35,26 @@ function page() {
                     listeners[type].push(fn);
                 },
                 listeners,
-                getAttribute: () => '',
+                getAttribute: name => (attrs.has(name) ? attrs.get(name) : ''),
+                setAttribute: (name, val) => attrs.set(name, String(val)),
+                removeAttribute: name => attrs.delete(name),
                 focus() {},
+                blur() {},
                 textContent: '',
                 innerHTML: '',
                 value: '',
                 disabled: false,
+                hidden: false,
             });
         }
         return elements.get(id);
     }
-    const buttons = [1, 2, 3, 4].map(x => element(`rating-${x}`));
+    const buttons = [1, 2, 3, 4].map(x => {
+        const btn = element(`rating-${x}`);
+        btn.dataset.rating = String(x);
+        btn.setAttribute('data-rating', String(x));
+        return btn;
+    });
     const requests = [];
     const openedUrls = [];
     const docListeners = {};
@@ -259,7 +270,7 @@ test('dictionary sheet dataset tracks promptSide and revealed across recognize a
     p.run('showAnswer()');
     assert.equal(flipCard.dataset.promptSide, 'front');
     assert.equal(flipCard.dataset.revealed, 'true');
-    assert.equal(flipCard.classList.contains('flipped'), true);
+    assert.equal(flipCard.classList.contains('flipped'), false);
     assert.equal(p.element('rating-panel').classList.contains('hidden'), false);
 
     // 2. Spell card showing front side (Math.random < 0.5)
@@ -270,6 +281,7 @@ test('dictionary sheet dataset tracks promptSide and revealed across recognize a
     `);
     assert.equal(flipCard.dataset.promptSide, 'front');
     assert.equal(flipCard.dataset.revealed, 'false');
+    assert.equal(p.element('dict-btn-back').hidden, false);
     assert.equal(p.element('spell-panel').classList.contains('hidden'), true);
     assert.equal(p.element('show-answer-panel').classList.contains('hidden'), false);
 
@@ -284,7 +296,8 @@ test('dictionary sheet dataset tracks promptSide and revealed across recognize a
     `);
     assert.equal(flipCard.dataset.promptSide, 'back');
     assert.equal(flipCard.dataset.revealed, 'false');
-    assert.equal(flipCard.classList.contains('flipped'), true);
+    assert.equal(flipCard.classList.contains('flipped'), false);
+    assert.equal(p.element('dict-btn-back').hidden, true);
     assert.equal(p.element('spell-panel').classList.contains('hidden'), false);
     assert.equal(p.element('show-answer-panel').classList.contains('hidden'), true);
 
@@ -321,4 +334,139 @@ test('handleRecheckClick uses CSS btn-spinner without fa- classes and restores b
 
     const source = readFileSync(join(__dirname, '../static/js/study.js'), 'utf8');
     assert.doesNotMatch(source, /\bfa-[a-z0-9-]+/);
+});
+
+test('Retry preserves same request_id and duration, sets loading state, and changing rating issues new id', async () => {
+    const p = page();
+    p.run(`
+        activeQueue = [{id: 42, reps: 0, front: 'resilient', back: '有韌性的', card_type: 'recognize'}];
+        showNextCard();
+        showAnswer();
+    `);
+    p.run('submitReview(3)');
+    assert.equal(p.buttons[2].classList.contains('is-loading'), true);
+    assert.equal(p.buttons[2].getAttribute('aria-busy'), 'true');
+    assert.equal(p.buttons[0].classList.contains('is-loading'), false);
+
+    const payload1 = JSON.parse(p.requests[0].options.body);
+    assert.equal(payload1.card_id, 42);
+    assert.equal(payload1.rating, 3);
+    assert.equal(typeof payload1.duration, 'number');
+    assert.ok(payload1.duration >= 0);
+
+    p.requests[0].reject(new Error('network timeout'));
+    await flush();
+    assert.equal(p.buttons[2].classList.contains('is-loading'), false);
+    assert.equal(p.buttons[2].getAttribute('aria-busy'), '');
+
+    // Clicking Retry reuses the exact same request_id and duration
+    p.run('lastRetryAction()');
+    const payloadRetry = JSON.parse(p.requests[1].options.body);
+    assert.equal(payloadRetry.request_id, payload1.request_id);
+    assert.equal(payloadRetry.duration, payload1.duration);
+
+    p.requests[1].reject(new Error('still offline'));
+    await flush();
+
+    // Changing rating generates a new request_id
+    p.run('submitReview(2)');
+    const payloadChanged = JSON.parse(p.requests[2].options.body);
+    assert.equal(payloadChanged.rating, 2);
+    assert.notEqual(payloadChanged.request_id, payload1.request_id);
+});
+
+test('spell mode suppresses dictionary leak before reveal, blurs input on submit, and normalizes smart apostrophes and spaces', () => {
+    const p = page();
+    p.run('setupEventListeners()');
+    let blurred = false;
+    p.element('spell-input').blur = () => {
+        blurred = true;
+    };
+
+    p.run(`
+        Math.random = () => 0.9;
+        activeQueue = [{id: 50, reps: 0, front: "don't stop", back: '別停下', card_type: 'spell'}];
+        showNextCard();
+    `);
+
+    // Attempting dictionary click before reveal when promptSide === 'back' does nothing
+    p.element('dict-btn-back').listeners.click[0]({stopPropagation() {}});
+    assert.equal(p.openedUrls.length, 0);
+
+    // Empty submit does not reveal or grade wrong
+    p.element('spell-input').value = '   ';
+    p.run('handleSpellingSubmit()');
+    assert.equal(p.element('spell-panel').classList.contains('hidden'), false);
+    assert.equal(p.element('flip-card').dataset.revealed, 'false');
+    assert.equal(p.element('rating-panel').classList.contains('hidden'), true);
+
+    // Smart apostrophe + extra spaces are accepted and input is blurred
+    p.element('spell-input').value = '  don\u2019t   stop ';
+    p.run('handleSpellingSubmit()');
+    assert.equal(blurred, true);
+    assert.equal(p.element('flip-card').dataset.revealed, 'true');
+    assert.match(p.element('spell-result').className, /spell-success/);
+
+    // After reveal, Cambridge dictionary link is allowed
+    p.element('dict-btn').listeners.click[0]({stopPropagation() {}});
+    assert.equal(p.openedUrls.length, 1);
+});
+
+test('Space shortcut handles dict-btn focus and prevents default scroll when ratingPanel is shown', () => {
+    const p = page();
+    p.element('show-answer-panel').classList.remove('hidden');
+    p.element('rating-panel').classList.add('hidden');
+
+    let dictBlurred = false;
+    let prevented1 = false;
+    p.context.document.activeElement = {
+        tagName: 'BUTTON',
+        id: 'dict-btn',
+        blur() {
+            dictBlurred = true;
+        },
+    };
+    p.context.__p1 = () => {
+        prevented1 = true;
+    };
+    p.run('handleGlobalKeydown({key: " ", ctrlKey: false, metaKey: false, altKey: false, repeat: false, preventDefault: __p1})');
+    assert.equal(prevented1, true);
+    assert.equal(dictBlurred, true);
+    assert.equal(p.element('show-answer-panel').classList.contains('hidden'), true);
+    assert.equal(p.element('rating-panel').classList.contains('hidden'), false);
+
+    let prevented2 = false;
+    p.context.document.activeElement = {tagName: 'BODY'};
+    p.context.__p2 = () => {
+        prevented2 = true;
+    };
+    p.run('handleGlobalKeydown({key: " ", ctrlKey: false, metaKey: false, altKey: false, repeat: false, preventDefault: __p2})');
+    assert.equal(prevented2, true);
+});
+
+test('clock skew keeps waiting state and polling alive when nextDueAt is in the past, and last-card refetch error surfaces banner', async () => {
+    const p = page();
+    // 1. Server returns next_due_at that is already <= client Date.now() (clock skew)
+    p.run('currentCard = null; activeQueue = []; fetchCards(false);');
+    p.respond(p.requests[0], {
+        due_cards: [],
+        new_cards: [],
+        next_due_at: new Date(Date.now() - 30000).toISOString(),
+    });
+    await flush();
+    assert.ok(p.element('complete-finished-state').classList.contains('hidden'));
+    assert.equal(p.element('complete-waiting-state').classList.contains('hidden'), false);
+    assert.notEqual(p.run('pollTimer'), null);
+
+    // 2. Answering the last queued card whose background fetch fails surfaces error banner
+    p.run(`
+        activeQueue = [];
+        currentCard = {id: 77, reps: 0, front: 'last', back: '最後', card_type: 'recognize'};
+        showNextCard();
+    `);
+    assert.equal(p.requests.length, 2);
+    p.requests[1].reject(new Error('Pi unreachable'));
+    await flush();
+    assert.equal(p.element('study-error-banner').classList.contains('hidden'), false);
+    assert.match(p.element('study-error-text').textContent, /Pi unreachable/);
 });

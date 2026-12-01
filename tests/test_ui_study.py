@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import atexit
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -103,6 +102,9 @@ class StudyPageUiTests(unittest.TestCase):
             ".btn-easy",
             ".rating-num",
             ".btn-spinner",
+            ".btn-rating.is-loading",
+            '#flip-card[data-prompt-side="back"] #dict-btn-back',
+            '#flip-card[data-prompt-side="back"][data-revealed="true"] #card-back-side',
         ]
         for rule in required_rules:
             self.assertIn(rule, css)
@@ -132,7 +134,12 @@ class StudyPageUiTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 200, msg=path)
             html = resp.get_data(as_text=True)
 
-            self.assertIn("css/study.css", html)
+            self.assertIn("css/study.css?v=", html)
+            self.assertIn("js/study.js?v=", html)
+            self.assertIn('<h1 class="study-header-title">', html)
+            self.assertIn('<div class="card-word" id="front-text">', html)
+            self.assertIn("rating-spinner", html)
+            self.assertIn("Enter", html)
             self.assertRegex(
                 html,
                 r'<body\b[^>]*class="[^"]*\bstudy-page\b[^"]*"',

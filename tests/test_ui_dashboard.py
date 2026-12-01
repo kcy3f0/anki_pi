@@ -88,10 +88,18 @@ class DashboardUiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         html = resp.get_data(as_text=True)
 
-        self.assertIn("css/dashboard.css", html)
+        self.assertIn("css/dashboard.css?v=", html)
         self.assertIn("<svg", html)
         self.assertNotIn("fa-", html)
         self.assertNotIn('onsubmit="return confirm', html)
+        self.assertIn('role="progressbar"', html)
+        self.assertIn('aria-valuenow="', html)
+        self.assertIn('<input type="hidden" name="source" value="index">', html)
+        self.assertRegex(html, r'id="add-folder-modal"[^>]*\binert\b')
+        self.assertRegex(html, r'id="add-deck-modal"[^>]*\binert\b')
+        self.assertRegex(html, r'id="add-card-modal"[^>]*\binert\b')
+        self.assertNotIn('for="add-card-modal-decks"', html)
+        self.assertNotIn('for="import-cards-modal-decks"', html)
 
         for expected in (
             'class="today-hub"',

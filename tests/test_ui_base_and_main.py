@@ -131,6 +131,7 @@ class DesignTokensAndBaseCssTests(unittest.TestCase):
             self.assertIn(token, css)
 
         self.assertIn("html.dark-mode", css)
+        self.assertIn("html.theme-switching", css)
 
     def test_base_css_provides_shared_components_and_distraction_free_study_mode(
         self,
@@ -195,6 +196,16 @@ class DesignTokensAndBaseCssTests(unittest.TestCase):
 
         self.assertIn("body.study-page .app-footer", css)
         self.assertIn("body.study-page .mobile-nav", css)
+        self.assertIn("background-color: var(--bg-canvas);", css)
+        self.assertIn("visibility: hidden;", css)
+        self.assertIn("visibility: visible;", css)
+        self.assertIn("flex-wrap: wrap;", css)
+        self.assertIn(".sr-only", css)
+        self.assertIn("min-width: 44px;", css)
+        self.assertNotRegex(
+            css,
+            r"\.app-header\s*\{[^}]*transition:\s*background-color",
+        )
 
 
 class IconsMacroTests(unittest.TestCase):
@@ -232,12 +243,15 @@ class BaseTemplateChromeTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         html = response.get_data(as_text=True)
 
-        self.assertIn("css/tokens.css", html)
-        self.assertIn("css/base.css", html)
+        self.assertIn("css/tokens.css?v=", html)
+        self.assertIn("css/base.css?v=", html)
+        self.assertIn("js/main.js?v=", html)
         self.assertNotIn("css/style.css", html)
         self.assertNotIn("css/icons.css", html)
 
         self.assertIn("fonts.googleapis.com", html)
+        self.assertIn('media="print" onload="this.media=\'all\'"', html)
+        self.assertIn("<noscript>", html)
         for font in (
             "Newsreader",
             "Plus+Jakarta+Sans",
@@ -260,6 +274,7 @@ class BaseTemplateChromeTests(unittest.TestCase):
         self.assertIn('role="alertdialog"', html)
         self.assertIn('aria-modal="true"', html)
         self.assertIn('aria-hidden="true"', html)
+        self.assertRegex(html, r'<div\b[^>]*id="confirm-dialog-modal"[^>]*\binert\b')
         self.assertIn('id="confirm-dialog-title"', html)
         self.assertIn('id="confirm-dialog-message"', html)
         self.assertIn('id="confirm-dialog-cancel"', html)

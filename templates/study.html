@@ -5,7 +5,7 @@
 {% block body_class %}study-page{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/study.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}
@@ -14,7 +14,7 @@
     <div class="study-header">
         <div class="study-header-left">
             <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm">{{ icon('arrow-left') }} 結束學習</a>
-            <h2>正在學習：<span class="study-title">{{ title }}</span></h2>
+            <h1 class="study-header-title">正在學習：<span class="study-title">{{ title }}</span></h1>
         </div>
         <div class="study-progress-wrapper">
             <span class="progress-label">待複習 <strong id="due-count">0</strong></span>
@@ -54,7 +54,7 @@
                         </button>
                     </div>
                     <div class="card-main-content">
-                        <h1 class="card-word" id="front-text">載入中...</h1>
+                        <div class="card-word" id="front-text">載入中...</div>
                     </div>
                 </div>
 
@@ -101,25 +101,29 @@
         <div class="rating-panel hidden" id="rating-panel">
             <button type="button" class="btn-rating btn-again" data-rating="1">
                 <span class="rating-num">1</span>
+                <span class="btn-spinner rating-spinner" aria-hidden="true"></span>
                 <span class="rating-text">忘記 (Again)</span>
             </button>
             <button type="button" class="btn-rating btn-hard" data-rating="2">
                 <span class="rating-num">2</span>
+                <span class="btn-spinner rating-spinner" aria-hidden="true"></span>
                 <span class="rating-text">困難 (Hard)</span>
             </button>
             <button type="button" class="btn-rating btn-good" data-rating="3">
                 <span class="rating-num">3</span>
+                <span class="btn-spinner rating-spinner" aria-hidden="true"></span>
                 <span class="rating-text">普通 (Good)</span>
             </button>
             <button type="button" class="btn-rating btn-easy" data-rating="4">
                 <span class="rating-num">4</span>
+                <span class="btn-spinner rating-spinner" aria-hidden="true"></span>
                 <span class="rating-text">簡單 (Easy)</span>
             </button>
         </div>
 
         <div class="study-shortcut-hint">
             {{ icon('keyboard') }}
-            <span>快捷鍵：<code>Space</code> 顯示答案 · <code>1</code>–<code>4</code> 評分</span>
+            <span>快捷鍵：<code>Space</code> 顯示答案 · <code>Enter</code> 送出拼寫 · <code>1</code>–<code>4</code> 評分</span>
         </div>
     </div>
 
@@ -154,5 +158,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/study.js') }}"></script>
+<script src="{{ url_for('static', filename='js/study.js') }}?v={{ asset_version | default('1') }}"></script>
 {% endblock %}

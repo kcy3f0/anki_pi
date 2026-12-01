@@ -29,6 +29,8 @@
     min-width: 0;
 }
 
+.study-header-left h1,
+.study-header-left .study-header-title,
 .study-header-left h2 {
     font-family: var(--font-sans);
     font-size: 0.96rem;
@@ -217,6 +219,21 @@
     animation: sheetReveal var(--duration-base) var(--ease-standard);
 }
 
+#flip-card[data-prompt-side="back"][data-revealed="true"] #card-back-side {
+    order: 1;
+    border-top: none;
+    background-color: var(--bg-surface);
+    animation: none;
+}
+
+#flip-card[data-prompt-side="back"][data-revealed="true"] #card-front-side {
+    order: 2;
+    border-top: 1px dashed var(--rule-hairline);
+    background-color: var(--bg-inset);
+    animation: sheetReveal var(--duration-base) var(--ease-standard);
+}
+
+#flip-card[data-prompt-side="back"] #dict-btn-back,
 #flip-card[data-revealed="true"] #dict-btn-back {
     display: none;
 }
@@ -421,6 +438,26 @@
     cursor: not-allowed;
 }
 
+.btn-rating.is-loading {
+    opacity: 0.85;
+    cursor: wait;
+}
+
+.rating-spinner {
+    display: none;
+    width: 24px;
+    height: 24px;
+    border-width: 2.5px;
+}
+
+.btn-rating.is-loading .rating-num {
+    display: none;
+}
+
+.btn-rating.is-loading .rating-spinner {
+    display: inline-block;
+}
+
 .rating-num {
     display: inline-flex;
     align-items: center;
@@ -588,9 +625,14 @@
    Responsive Adjustments
    ========================================================================== */
 @media (max-width: 576px) {
+    .study-wrapper {
+        gap: 14px;
+    }
+
     .flip-card-front,
     .flip-card-back {
-        padding: 20px 20px 24px;
+        padding: 18px 18px 20px;
+        gap: 12px;
     }
 
     .spell-input-group {

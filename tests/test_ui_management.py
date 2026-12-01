@@ -62,10 +62,15 @@ class ManagementAssetsAndTemplatesStaticTests(unittest.TestCase):
 
         self.assertIn(".data-table", css)
         self.assertIn(".card-front-cell", css)
+        self.assertIn("white-space: pre-line;", css)
         self.assertIn("var(--font-serif)", css)
         self.assertIn("tabular-nums", css)
         self.assertIn("@media (max-width: 768px)", css)
         self.assertIn("attr(data-label)", css)
+        self.assertNotIn("opacity: 0.72", css)
+        self.assertNotIn(".management-toolbar", css)
+        self.assertNotIn(".toolbar-buttons", css)
+        self.assertIn(".data-table tbody td.card-back-cell", css)
 
     def test_management_templates_extend_base_import_icons_and_have_no_legacy_patterns(
         self,
@@ -96,7 +101,7 @@ class ManagementPagesHttpTests(unittest.TestCase):
         app.config.update(TESTING=self._prev_testing, WTF_CSRF_ENABLED=self._prev_csrf)
 
     def _assert_clean_management_page(self, body: str) -> None:
-        self.assertIn("css/management.css", body)
+        self.assertIn("css/management.css?v=", body)
         self.assertIn("<svg", body)
         self.assertNotRegex(body, r"\bfa-[a-z0-9-]+")
         self.assertNotIn('onsubmit="return confirm', body)
@@ -121,6 +126,9 @@ class ManagementPagesHttpTests(unittest.TestCase):
         self._assert_clean_management_page(body)
         self.assertIn('id="add-card-modal"', body)
         self.assertIn('id="import-cards-modal"', body)
+        self.assertNotIn('<input type="hidden" name="source" value="index">', body)
+        self.assertIn('for="card-search-input"', body)
+        self.assertIn('id="card-search-input"', body)
         self.assertIn("deck-filter-indicator", body)
         self.assertIn("Core Vocab", body)
         self.assertIn('action="/cards"', body)
@@ -179,6 +187,8 @@ class ManagementPagesHttpTests(unittest.TestCase):
         self.assertIn('name="csv_text"', body)
 
         self.assertIn("progress-bar-container", body)
+        self.assertIn('role="progressbar"', body)
+        self.assertIn('aria-valuenow="', body)
         self.assertIn("progress-bar-fill", body)
         self.assertIn(f"/study/exam/{exam_id}", body)
         self.assertIn(f"/study/folder/{folder_id}", body)
@@ -200,6 +210,26 @@ class ManagementPagesHttpTests(unittest.TestCase):
         )
         self.assertIn('role="alert"', body)
 
+        # Also activates #import-tab when active_exam_tab=='import' even with 0 field errors
+        from flask import render_template
+        from forms import ExamForm, ExamImportForm
+
+        with app.test_request_context("/exams/import"):
+            exam_form = ExamForm(formdata=None)
+            exam_form.decks.choices = []
+            exam_form.folders.choices = []
+            rendered = render_template(
+                "exams.html",
+                exams=[],
+                form=exam_form,
+                import_form=ExamImportForm(formdata=None),
+                active_exam_tab="import",
+            )
+        self.assertRegex(rendered, r'id="tab-btn-import"[^>]*class="tab-btn active"')
+        self.assertRegex(
+            rendered, r'id="import-tab"[^>]*class="tab-content active-content"'
+        )
+
     def test_settings_page_preserves_controls_export_and_danger_confirm_tones(
         self,
     ) -> None:
@@ -209,9 +239,11 @@ class ManagementPagesHttpTests(unittest.TestCase):
 
         self._assert_clean_management_page(body)
         self.assertIn('id="desired-retention-slider"', body)
+        self.assertIn('for="desired-retention-slider"', body)
         self.assertIn('id="desired-retention-value"', body)
         self.assertIn('id="daily_new_limit"', body)
         self.assertIn('id="fsrs_weights"', body)
+        self.assertRegex(body, r'<textarea[^>]*id="fsrs_weights"[^>]*></textarea>')
         self.assertIn("/settings/export-revlog", body)
 
         self.assertRegex(

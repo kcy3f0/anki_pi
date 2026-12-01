@@ -23,7 +23,8 @@ select = ["E4", "E7", "E9", "F"]
 [tool.mypy]
 ignore_missing_imports = true
 check_untyped_defs = true
-exclude = '(^\.venv/|^venv/|^backups/|^__pycache__/|^\.mypy_cache/|^\.ruff_cache/|^\.codegraph/|^\.agents/)'
+explicit_package_bases = true
+exclude = '(^\.venv/|^venv/|^backups/|^__pycache__/|^\.mypy_cache/|^\.ruff_cache/|^\.codegraph/|^\.agents/|^docs/audit/)'
 
 [[tool.mypy.overrides]]
 module = [
@@ -40,5 +41,5 @@ module = [
 check_untyped_defs = false
 
 [tool.bandit]
-exclude_dirs = [".venv", "venv", "backups", "__pycache__", ".mypy_cache", ".ruff_cache", ".codegraph", ".agents"]
+exclude_dirs = [".venv", "venv", "backups", "__pycache__", ".mypy_cache", ".ruff_cache", ".codegraph", ".agents", "docs/audit", 'docs\audit']
 skips = ["B101"]

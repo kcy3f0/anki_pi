@@ -331,8 +331,9 @@ class CardRepoImpl:
             existing_map: dict[str, dict[str, Any]] = {}
             for batch in chunked(unique_fronts):
                 placeholders = ",".join("?" for _ in batch)
+                # Placeholders contains only "?" tokens.
                 rows = cur.execute(
-                    f"SELECT id, front, back, card_type, reps FROM cards WHERE front IN ({placeholders})",
+                    f"SELECT id, front, back, card_type, reps FROM cards WHERE front IN ({placeholders})",  # nosec B608
                     tuple(batch),
                 ).fetchall()
                 for row in rows:
@@ -398,8 +399,9 @@ class CardRepoImpl:
                 )
                 for batch in chunked(list(new_inserts.keys())):
                     placeholders = ",".join("?" for _ in batch)
+                    # Placeholders contains only "?" tokens.
                     inserted_rows = cur.execute(
-                        f"SELECT id FROM cards WHERE front IN ({placeholders})",
+                        f"SELECT id FROM cards WHERE front IN ({placeholders})",  # nosec B608
                         tuple(batch),
                     ).fetchall()
                     new_card_ids.extend(r["id"] for r in inserted_rows)

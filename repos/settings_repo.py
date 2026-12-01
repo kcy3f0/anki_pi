@@ -20,7 +20,8 @@ class SettingsRepoImpl:
         if not keys:
             return {}
         placeholders = ",".join("?" for _ in keys)
-        sql = f"SELECT key, value FROM settings WHERE key IN ({placeholders})"
+        # Placeholders contains only "?" tokens.
+        sql = f"SELECT key, value FROM settings WHERE key IN ({placeholders})"  # nosec B608
         if conn is not None:
             rows = conn.execute(sql, keys).fetchall()
             return {r["key"]: r["value"] for r in rows if r["value"] is not None}

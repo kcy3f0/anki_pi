@@ -30,7 +30,8 @@ class Config:
             RuntimeWarning,
             stacklevel=2,
         )
-        SECRET_KEY = "default-dev-secret-key-change-me"
+        # Dev-only fallback secret; production raises RuntimeError above.
+        SECRET_KEY = "default-dev-secret-key-change-me"  # nosec B105
 
     DATABASE_PATH = str(resolve_database_path())
     DISCORD_WEBHOOK_URL = os.environ.get("DISCORD_WEBHOOK_URL", "")

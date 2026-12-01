@@ -11,6 +11,8 @@ exclude = [
     "backups",
     "__pycache__",
     ".git",
+    ".mypy_cache",
+    ".ruff_cache",
     ".codegraph",
     ".agents",
 ]
@@ -21,7 +23,7 @@ select = ["E4", "E7", "E9", "F"]
 [tool.mypy]
 ignore_missing_imports = true
 check_untyped_defs = true
-exclude = '(^\.venv/|^venv/|^backups/|^__pycache__/|^\.codegraph/|^\.agents/)'
+exclude = '(^\.venv/|^venv/|^backups/|^__pycache__/|^\.mypy_cache/|^\.ruff_cache/|^\.codegraph/|^\.agents/)'
 
 [[tool.mypy.overrides]]
 module = [
@@ -34,10 +36,9 @@ module = [
     "test_regressions",
     "test_report_fixes",
     "docs.*",
-    "reproduce_20260908",
 ]
 check_untyped_defs = false
 
 [tool.bandit]
-exclude_dirs = [".venv", "venv", "backups", "__pycache__", ".codegraph", ".agents"]
+exclude_dirs = [".venv", "venv", "backups", "__pycache__", ".mypy_cache", ".ruff_cache", ".codegraph", ".agents"]
 skips = ["B101"]

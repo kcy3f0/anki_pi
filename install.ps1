@@ -24,6 +24,11 @@ if (-not $pythonCheck) {
 }
 $pyVersion = python --version
 Write-Host "Detected Python: $pyVersion" -ForegroundColor Green
+python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
+if ($LASTEXITCODE -ne 0) {
+    Write-Error "Python 3.11 or higher is required (detected: $pyVersion)."
+    Exit
+}
 
 $venvPath = if (Test-Path "venv") { "venv" } elseif (Test-Path ".venv") { ".venv" } else { "venv" }
 # 2. Create Virtual Environment
@@ -77,7 +82,8 @@ SECRET_KEY=$secretKey
 DATABASE_PATH=flashcards.db
 DISCORD_WEBHOOK_URL=$discordWebhook
 "@
-    $envContent | Out-File -FilePath ".env" -Encoding utf8
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    [System.IO.File]::WriteAllText((Join-Path $PSScriptRoot ".env"), $envContent + [Environment]::NewLine, $utf8NoBom)
     Write-Host ".env configuration created." -ForegroundColor Green
 } else {
     Write-Host ".env configuration already exists." -ForegroundColor Green

@@ -12,10 +12,11 @@ NC='\033[0m' # No Color
 
 BACKUP_DIR="backups"
 if [ -x "venv/bin/python" ]; then
-    PYTHON_BIN="venv/bin/python"
+    VENV_DIR="venv"
 else
-    PYTHON_BIN=".venv/bin/python"
+    VENV_DIR=".venv"
 fi
+PYTHON_BIN="$VENV_DIR/bin/python"
 [ -x "$PYTHON_BIN" ] || { echo "找不到可用的 Python 虛擬環境"; exit 1; }
 DB_FILE=$("$PYTHON_BIN" scripts/database_path.py)
 
@@ -91,17 +92,18 @@ SAFETY_BACKUP="$BACKUP_DIR/flashcards_before_restore_$(date +%Y%m%d_%H%M%S)_$$.d
 echo -e "${GREEN}資料庫已成功還原！${NC}"
 
 # 嘗試解析 Commit Hash
-# 格式範例: backups/flashcards_20260522_150953_d6a29c9_update.db
-# 我們取出檔名中含有 commit hash 的部分 (倒數第二個底線分隔的部分)
+# 只比對標準備份檔名格式: flashcards_YYYYMMDD_HHMMSS_<hash>_update.db 或 flashcards_YYYYMMDD_HHMMSS_<hash>.db
+# 避免將 flashcards_before_restore_YYYYMMDD_HHMMSS_<pid>.db 的時間戳誤判為 commit hash
 BASENAME=$(basename "$SELECTED_FILE")
-# 取得以底線分隔的倒數第二個部分 (如 d6a29c9)
-COMMIT_HASH=$(echo "$BASENAME" | awk -F'_' '{print $(NF-1)}')
+COMMIT_HASH=""
+if [[ "$BASENAME" =~ ^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_update)?\.db$ ]]; then
+    COMMIT_HASH="${BASH_REMATCH[1]}"
+fi
 
-# 簡單檢查 Hash 格式
-if [[ "$COMMIT_HASH" =~ ^[a-f0-9]{7,}$ || "$COMMIT_HASH" =~ ^[a-f0-9]{4,}$ ]]; then
-    CURRENT_HASH=$(git rev-parse --short HEAD)
+if [ -n "$COMMIT_HASH" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
+    CURRENT_HASH=$(git rev-parse --short HEAD 2>/dev/null || true)
 
-    if [ "$COMMIT_HASH" != "$CURRENT_HASH" ]; then
+    if [ -n "$CURRENT_HASH" ] && [ "$COMMIT_HASH" != "$CURRENT_HASH" ]; then
         echo -e "\n${YELLOW}[版本控制偵測]${NC}"
         echo -e "此備份建立於 git commit: ${GREEN}$COMMIT_HASH${NC}"
         echo -e "目前系統位於 git commit: ${RED}$CURRENT_HASH${NC}"
@@ -114,18 +116,32 @@ if [[ "$COMMIT_HASH" =~ ^[a-f0-9]{7,}$ || "$COMMIT_HASH" =~ ^[a-f0-9]{4,}$ ]]; t
             echo -e "正在執行: git reset --hard $COMMIT_HASH"
             if git reset --hard "$COMMIT_HASH"; then
                 echo -e "${GREEN}程式碼已成功退版。${NC}"
+                echo -e "是否也要依該版本的 requirements.txt 重新安裝 Python 套件？ (y/N)"
+                read -r pip_confirm
+                if [[ "$pip_confirm" == "y" || "$pip_confirm" == "Y" ]]; then
+                    echo -e "${YELLOW}[INFO] 正在更新 Python 依賴...${NC}"
+                    "$VENV_DIR/bin/pip" install -r requirements.txt
+                    echo -e "${GREEN}Python 套件已更新。${NC}"
+                fi
             else
                 echo -e "${RED}Git 退版失敗。請手動檢查。${NC}"
             fi
         else
             echo "保留目前程式碼版本。"
         fi
-    else
+    elif [ -n "$CURRENT_HASH" ]; then
         echo -e "\n${GREEN}程式碼版本與備份時一致 ($COMMIT_HASH)，無需退版。${NC}"
     fi
 else
     echo -e "\n${YELLOW}無法從檔名判斷 Git 版本，跳過程式碼還原。${NC}"
 fi
 
-echo -e "\n${GREEN}=== 還原程序結束 ===${NC}"
-echo "請記得重新啟動服務以確保變更生效 (sudo systemctl restart anki_pi)"
+if [ "$service_was_active" -eq 1 ]; then
+    sudo systemctl start anki_pi
+    service_was_active=0
+    echo -e "\n${GREEN}=== 還原程序結束 ===${NC}"
+    echo -e "${GREEN}anki_pi 服務已自動重新啟動。${NC}"
+else
+    echo -e "\n${GREEN}=== 還原程序結束 ===${NC}"
+    echo "若目前有以手動方式執行應用程式，請重新啟動以確保變更生效。"
+fi

@@ -32,6 +32,12 @@ echo -e "${YELLOW}[INFO] 正在更新系統並安裝 Python 依賴...${NC}"
 sudo apt-get update
 sudo apt-get install -y python3-pip python3-venv git
 
+if ! python3 -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)'; then
+    PY_VER=$(python3 --version 2>&1 || echo "unknown")
+    echo -e "${RED}錯誤: 需要 Python 3.11 或以上版本 (目前偵測到: $PY_VER)。${NC}"
+    exit 1
+fi
+
 # 2. 建立 Python 虛擬環境
 VENV_DIR="venv"
 [ ! -d "venv" ] && [ -d ".venv" ] && VENV_DIR=".venv"
@@ -64,17 +70,20 @@ else
 
     # 寫入 .env
     cat > .env <<EOF
+FLASK_ENV=production
+DATABASE_PATH=flashcards.db
 SECRET_KEY="${SECRET_KEY}"
 DISCORD_WEBHOOK_URL="${DISCORD_WEBHOOK_URL}"
 EOF
     echo -e "${GREEN}.env 檔案已建立。${NC}"
 fi
+chmod 600 .env
 
 # 5. 設定 Systemd 服務
 SERVICE_FILE="/etc/systemd/system/anki_pi.service"
 echo -e "${YELLOW}[INFO] 正在設定 Systemd 服務 ($SERVICE_FILE)...${NC}"
 
-sudo bash -c "cat > $SERVICE_FILE" <<EOF
+sudo tee "$SERVICE_FILE" >/dev/null <<EOF
 [Unit]
 Description=Anki Pi Web Application
 After=network.target
@@ -84,8 +93,11 @@ User=$USER_NAME
 Group=$USER_NAME
 WorkingDirectory=$PROJECT_DIR
 Environment="PATH=$PROJECT_DIR/$VENV_DIR/bin"
-ExecStart=$PROJECT_DIR/$VENV_DIR/bin/python $PROJECT_DIR/app.py
+Environment=FLASK_ENV=production
+ExecStart=$PROJECT_DIR/$VENV_DIR/bin/waitress-serve --host=0.0.0.0 --port=10000 --threads=4 app:app
 Restart=always
+RestartSec=5
+TimeoutStopSec=15
 
 [Install]
 WantedBy=multi-user.target

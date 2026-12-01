@@ -38,13 +38,10 @@ jobs:
       - name: Security scan (bandit)
         run: bandit -c pyproject.toml -r .
 
-      - name: Run unit & API tests (unittest)
-        run: python -m unittest discover -s tests -v
+      - name: Shell syntax check (bash -n)
+        run: bash -n install.sh update.sh restore.sh
 
-      - name: Run integration tests (test_exam_scheduling.py)
-        run: python test_exam_scheduling.py
-
-      - name: Run pytest suite
+      - name: Run Python test suite (pytest)
         run: pytest -v
 
   node-checks:

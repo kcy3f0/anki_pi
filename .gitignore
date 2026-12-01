@@ -19,12 +19,18 @@ flashcards.db
 .DS_Store
 Thumbs.db
 
-# Testing
+# Testing & Caches
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Backups
+backups/
 
 # AI & Tools
 .agents/
 .specify/
+.codegraph/
 
 # IDEs
 .vscode/

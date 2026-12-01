@@ -41,4 +41,4 @@ repos:
       - id: check-added-large-files
 
 # Configure which files to exclude from hooks
-exclude: ^(\.venv/|venv/|backups/|__pycache__/|\.codegraph/|\.agents/|.*\.db$)
+exclude: ^(\.venv/|venv/|backups/|__pycache__/|\.mypy_cache/|\.ruff_cache/|\.codegraph/|\.agents/|.*\.db$)

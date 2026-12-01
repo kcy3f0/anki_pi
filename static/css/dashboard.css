@@ -578,5 +578,6 @@
     .deck-row-actions {
         width: 100%;
         justify-content: flex-end;
+        gap: 10px;
     }
 }

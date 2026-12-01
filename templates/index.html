@@ -4,7 +4,7 @@
 {% block title %}首頁 - 儀表板{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/dashboard.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}
@@ -128,7 +128,7 @@
                         <span>已背：<strong>{{ exam.learned_cards }}</strong> / <span class="font-mono">{{ exam.total_cards }}</span></span>
                     </div>
 
-                    <div class="progress-bar-container" aria-label="準備進度 {{ exam.progress_percent }}%">
+                    <div class="progress-bar-container" role="progressbar" aria-label="準備進度" aria-valuenow="{{ exam.progress_percent }}" aria-valuemin="0" aria-valuemax="100">
                         <div class="progress-bar-fill" style="width: {{ exam.progress_percent }}%;"></div>
                     </div>
 
@@ -235,7 +235,7 @@
 
 <!-- Modal: Add Folder -->
 {% set folder_modal_open = folder_form.errors|length > 0 %}
-<div id="add-folder-modal" class="modal{% if folder_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-folder-modal-title" aria-hidden="{{ 'false' if folder_modal_open else 'true' }}">
+<div id="add-folder-modal" class="modal{% if folder_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-folder-modal-title" aria-hidden="{{ 'false' if folder_modal_open else 'true' }}"{% if not folder_modal_open %} inert{% endif %}>
     <div class="modal-content">
         <div class="modal-header">
             <h3 id="add-folder-modal-title">{{ icon('folder-plus') }} 新建資料夾</h3>
@@ -260,7 +260,7 @@
 
 <!-- Modal: Add Deck -->
 {% set deck_modal_open = deck_form.errors|length > 0 %}
-<div id="add-deck-modal" class="modal{% if deck_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-deck-modal-title" aria-hidden="{{ 'false' if deck_modal_open else 'true' }}">
+<div id="add-deck-modal" class="modal{% if deck_modal_open %} show{% endif %}" role="dialog" aria-modal="true" aria-labelledby="add-deck-modal-title" aria-hidden="{{ 'false' if deck_modal_open else 'true' }}"{% if not deck_modal_open %} inert{% endif %}>
     <div class="modal-content">
         <div class="modal-header">
             <h3 id="add-deck-modal-title">{{ icon('plus') }} 新建牌組</h3>
@@ -296,5 +296,7 @@
     </div>
 </div>
 
+{% with modal_source='index' %}
 {% include '_card_modals.html' %}
+{% endwith %}
 {% endblock %}

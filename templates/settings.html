@@ -4,7 +4,7 @@
 {% block title %}系統設定{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}
@@ -32,7 +32,8 @@
                 </div>
 
                 <div class="range-slider-container">
-                    <input type="range" class="form-range-slider" id="desired-retention-slider" name="desired_retention" min="0.70" max="0.99" step="0.01" value="{{ desired_retention }}">
+                    <label for="desired-retention-slider" class="sr-only">期望保留率 (Desired Retention)</label>
+                    <input type="range" class="form-range-slider" id="desired-retention-slider" name="desired_retention" min="0.70" max="0.99" step="0.01" value="{{ desired_retention }}" aria-label="期望保留率 (Desired Retention)">
                     <span class="range-slider-value" id="desired-retention-value">{{ (desired_retention * 100) | int }}%</span>
                 </div>
 
@@ -69,7 +70,7 @@
                 {% if empty_form.csrf_token is defined %}{{ empty_form.csrf_token(id='settings-weights-csrf') }}{% endif %}
                 <div class="form-group mt-4">
                     <label for="fsrs_weights">目前的 FSRS 參數：</label>
-                    <textarea id="fsrs_weights" name="fsrs_weights" class="form-control settings-weights-input" rows="3" placeholder="例如: 0.4,0.9,2.3,10.9,...">{{ fsrs_weights }}</textarea>
+                    <textarea id="fsrs_weights" name="fsrs_weights" class="form-control settings-weights-input" rows="3" placeholder="預設 (尚未最佳化) — 例如: 0.4,0.9,2.3,10.9,...">{{ fsrs_weights if fsrs_weights and fsrs_weights != '預設 (尚未最佳化)' else '' }}</textarea>
                 </div>
                 <div class="settings-actions-end">
                     <button type="submit" class="btn btn-secondary">{{ icon('save') }} 更新參數</button>

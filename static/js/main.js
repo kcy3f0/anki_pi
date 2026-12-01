@@ -12,9 +12,14 @@
     if (themeToggleBtn) {
         updateThemeState();
         themeToggleBtn.addEventListener('click', () => {
+            document.documentElement.classList.add('theme-switching');
             const isDarkMode = document.documentElement.classList.toggle('dark-mode');
             localStorage.setItem('dark-mode', String(isDarkMode));
             updateThemeState();
+            void document.documentElement.offsetHeight;
+            requestAnimationFrame(() => {
+                document.documentElement.classList.remove('theme-switching');
+            });
         });
     }
 
@@ -31,6 +36,44 @@
         ).filter((el) => el.offsetParent !== null);
     }
 
+    function findPreferredModalElement(modal) {
+        const confirmCancel = modal.querySelector('#confirm-dialog-cancel');
+        if (confirmCancel) return confirmCancel;
+
+        const invalidAttr = modal.querySelector('[aria-invalid="true"]:not([disabled])');
+        if (invalidAttr) return invalidAttr;
+
+        if (typeof modal.querySelectorAll === 'function') {
+            const groups = Array.from(modal.querySelectorAll('.form-group'));
+            for (const group of groups) {
+                if (
+                    typeof group.querySelector === 'function' &&
+                    group.querySelector('.text-danger, .form-field-error, [role="alert"]')
+                ) {
+                    const invalidInput = group.querySelector(
+                        'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
+                    );
+                    if (invalidInput) return invalidInput;
+                }
+            }
+        }
+
+        const firstInput = modal.querySelector(
+            'input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])'
+        );
+        if (firstInput) return firstInput;
+
+        const focusables = getFocusableElements(modal);
+        return focusables[0] || null;
+    }
+
+    function focusPreferredModalElement(modal) {
+        const preferred = findPreferredModalElement(modal);
+        if (preferred && typeof preferred.focus === 'function') {
+            requestAnimationFrame(() => preferred.focus());
+        }
+    }
+
     function openModal(id) {
         const modal = document.getElementById(id);
         if (!modal) return;
@@ -41,15 +84,11 @@
         activeModal = modal;
         modal.classList.add('show');
         modal.setAttribute('aria-hidden', 'false');
-
-        const focusables = getFocusableElements(modal);
-        const preferred =
-            modal.querySelector('#confirm-dialog-cancel') ||
-            modal.querySelector('input:not([type="hidden"]):not([disabled]), textarea:not([disabled]), select:not([disabled])') ||
-            focusables[0];
-        if (preferred) {
-            requestAnimationFrame(() => preferred.focus());
+        if (typeof modal.removeAttribute === 'function') {
+            modal.removeAttribute('inert');
         }
+
+        focusPreferredModalElement(modal);
     }
 
     function closeModal(id, options = { restoreFocus: true }) {
@@ -57,15 +96,22 @@
         if (!modal) return;
         modal.classList.remove('show');
         modal.setAttribute('aria-hidden', 'true');
+        if (typeof modal.setAttribute === 'function') {
+            modal.setAttribute('inert', '');
+        }
         if (modal.id === 'confirm-dialog-modal') {
             pendingConfirmForm = null;
         }
         if (activeModal === modal) {
             activeModal = null;
         }
-        if (options.restoreFocus && lastFocusedElement && typeof lastFocusedElement.focus === 'function') {
-            if (document.contains(lastFocusedElement)) {
-                lastFocusedElement.focus();
+        if (options.restoreFocus) {
+            let target = lastFocusedElement;
+            if ((!target || !document.contains(target)) && modal.id && typeof document.querySelector === 'function') {
+                target = document.querySelector(`[data-modal-open="${modal.id}"]`);
+            }
+            if (target && typeof target.focus === 'function' && document.contains(target)) {
+                target.focus();
             }
             lastFocusedElement = null;
         }
@@ -146,16 +192,68 @@
         return true;
     }
 
+    function isPostForm(form) {
+        if (!form) return false;
+        const methodAttr = typeof form.getAttribute === 'function' ? form.getAttribute('method') : null;
+        const method = methodAttr || form.method || '';
+        return String(method).toUpperCase() === 'POST';
+    }
+
+    function markFormSubmitting(form) {
+        if (!form || !isPostForm(form)) return;
+        if (form.dataset) {
+            form.dataset.submitting = 'true';
+        }
+        if (typeof form.querySelectorAll === 'function') {
+            form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((btn) => {
+                btn.disabled = true;
+                if (btn.classList) btn.classList.add('is-submitting');
+                if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-busy', 'true');
+            });
+        }
+    }
+
+    function resetPendingForms() {
+        document.querySelectorAll('form[data-confirmed], form[data-submitting]').forEach((form) => {
+            if (form.dataset) {
+                delete form.dataset.confirmed;
+                delete form.dataset.submitting;
+            }
+            if (typeof form.querySelectorAll === 'function') {
+                form.querySelectorAll('button[type="submit"], input[type="submit"]').forEach((btn) => {
+                    btn.disabled = false;
+                    if (btn.classList) btn.classList.remove('is-submitting');
+                    if (typeof btn.removeAttribute === 'function') btn.removeAttribute('aria-busy');
+                });
+            }
+        });
+    }
+
     document.addEventListener('submit', (event) => {
         const target = event.target;
-        const form = target && typeof target.closest === 'function' ? target.closest('form[data-confirm]') : null;
-        if (!form || form.dataset.confirmed === 'true') {
+        const form = target && typeof target.closest === 'function'
+            ? (target.closest('form') || target.closest('form[data-confirm]') || (target.tagName === 'FORM' ? target : null))
+            : null;
+        if (!form) return;
+
+        if (form.dataset && form.dataset.confirm && form.dataset.confirmed !== 'true') {
+            event.preventDefault();
+            openConfirmForForm(form);
             return;
         }
 
-        event.preventDefault();
-        openConfirmForForm(form);
+        if (isPostForm(form)) {
+            if (form.dataset && form.dataset.submitting === 'true') {
+                event.preventDefault();
+                return;
+            }
+            markFormSubmitting(form);
+        }
     });
+
+    if (typeof window.addEventListener === 'function') {
+        window.addEventListener('pageshow', resetPendingForms);
+    }
 
     // Accessible Tabs (e.g. exams.html)
     function activateTab(tabBtn) {
@@ -182,15 +280,25 @@
     }
 
     document.addEventListener('DOMContentLoaded', () => {
-        // Initialize any server-opened modal (e.g. validation errors)
+        // Ensure closed modals stay inert and initialize any server-opened modal (e.g. validation errors)
+        document.querySelectorAll('.modal:not(.show)').forEach((modal) => {
+            modal.setAttribute('aria-hidden', 'true');
+            if (typeof modal.setAttribute === 'function') {
+                modal.setAttribute('inert', '');
+            }
+        });
+
         const preOpenedModal = document.querySelector('.modal.show');
         if (preOpenedModal) {
             activeModal = preOpenedModal;
             preOpenedModal.setAttribute('aria-hidden', 'false');
-            const focusables = getFocusableElements(preOpenedModal);
-            if (focusables[0]) {
-                requestAnimationFrame(() => focusables[0].focus());
+            if (typeof preOpenedModal.removeAttribute === 'function') {
+                preOpenedModal.removeAttribute('inert');
             }
+            if (preOpenedModal.id && typeof document.querySelector === 'function') {
+                lastFocusedElement = document.querySelector(`[data-modal-open="${preOpenedModal.id}"]`);
+            }
+            focusPreferredModalElement(preOpenedModal);
         }
 
         // Wire global confirmation OK / Cancel buttons
@@ -208,6 +316,7 @@
                 if (typeof form.requestSubmit === 'function') {
                     form.requestSubmit();
                 } else {
+                    markFormSubmitting(form);
                     form.submit();
                 }
             });

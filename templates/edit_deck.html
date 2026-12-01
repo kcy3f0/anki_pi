@@ -4,7 +4,7 @@
 {% block title %}編輯牌組 - {{ deck.name }}{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}

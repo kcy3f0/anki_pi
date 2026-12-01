@@ -101,6 +101,7 @@ function setupMainDom(options = {}) {
     const docClasses = makeClassList(options.initialDark ? ['dark-mode'] : []);
     const storage = new Map(options.initialDark ? [['dark-mode', 'true']] : []);
     const docListeners = {};
+    const winListeners = {};
     const timeouts = [];
 
     const themeToggleBtn = makeElement('button', {
@@ -189,16 +190,22 @@ function setupMainDom(options = {}) {
         ['desired-retention-value', sliderVal],
         ['panel-1', tabPanel1],
         ['panel-2', tabPanel2],
+        ...(options.extraElements || []),
     ]);
 
     const document = {
-        documentElement: {classList: docClasses},
+        documentElement: {classList: docClasses, offsetHeight: 0},
         getElementById: id => elementsById.get(id) || null,
-        querySelector: sel => (sel === '.modal.show' ? null : null),
+        querySelector: options.querySelector || (() => null),
         querySelectorAll: sel => {
+            if (options.extraQuerySelectorAll) {
+                const res = options.extraQuerySelectorAll(sel);
+                if (res !== undefined) return res;
+            }
             if (sel === '.flash-close') return [flashClose];
             if (sel === '.flash-message') return [flashMsg];
             if (sel === '[role="tablist"]') return [tablist];
+            if (sel === '.modal:not(.show)') return [confirmModal, customModal].filter(m => !m.classList.contains('show'));
             return [];
         },
         contains: el => Boolean(el),
@@ -222,7 +229,18 @@ function setupMainDom(options = {}) {
         },
     };
 
-    const window = {};
+    const window = {
+        addEventListener(type, fn) {
+            winListeners[type] = winListeners[type] || [];
+            winListeners[type].push(fn);
+        },
+        dispatch(type, event = {}) {
+            event.type = type;
+            for (const fn of winListeners[type] || []) {
+                fn(event);
+            }
+        },
+    };
     const context = vm.createContext({
         document,
         window,
@@ -304,6 +322,7 @@ test('modal manager opens, traps Tab focus, closes on Escape, and restores focus
     dom.document.dispatch('click', {target: opener});
     assert.equal(dom.customModal.classList.contains('show'), true);
     assert.equal(dom.customModal.getAttribute('aria-hidden'), 'false');
+    assert.equal(dom.customModal.hasAttribute('inert'), false);
     assert.equal(dom.document.activeElement, dom.customInput);
 
     // Shift+Tab from first focusable wraps to last
@@ -314,10 +333,11 @@ test('modal manager opens, traps Tab focus, closes on Escape, and restores focus
     dom.document.dispatch('keydown', {key: 'Tab', shiftKey: false});
     assert.equal(dom.document.activeElement, dom.customInput);
 
-    // Escape closes and restores focus
+    // Escape closes and restores focus and inert
     dom.document.dispatch('keydown', {key: 'Escape'});
     assert.equal(dom.customModal.classList.contains('show'), false);
     assert.equal(dom.customModal.getAttribute('aria-hidden'), 'true');
+    assert.equal(dom.customModal.hasAttribute('inert'), true);
     assert.equal(openerFocused, true);
 });
 
@@ -423,4 +443,97 @@ test('form[data-confirm] supports fallback form.submit() when requestSubmit is a
     dom.confirmOk.dispatchEvent({type: 'click'});
     assert.equal(fallbackSubmits, 1);
     assert.equal(form.dataset.confirmed, 'true');
+});
+
+test('server-opened .modal.show focuses first invalid input and restores focus to trigger on Escape', () => {
+    let activeEl = null;
+    const setActive = el => {
+        activeEl = el;
+    };
+    const triggerBtn = makeElement('button', {
+        id: 'open-add-card',
+        attrs: {'data-modal-open': 'add-card-modal'},
+        _onFocus: setActive,
+    });
+    const closeBtn = makeElement('button', {className: 'close-btn', _onFocus: setActive});
+    const validInput = makeElement('input', {id: 'front-input', _onFocus: setActive});
+    const invalidInput = makeElement('input', {id: 'back-input', _onFocus: setActive});
+    const errorTag = makeElement('p', {className: 'text-danger'});
+    const groupValid = makeElement('div', {
+        className: 'form-group',
+        querySelector: sel => (sel.includes('input') ? validInput : null),
+    });
+    const groupInvalid = makeElement('div', {
+        className: 'form-group',
+        querySelector: sel => {
+            if (sel.includes('.text-danger')) return errorTag;
+            if (sel.includes('input')) return invalidInput;
+            return null;
+        },
+    });
+    const preOpenedModal = makeElement('div', {
+        id: 'add-card-modal',
+        classes: ['modal', 'show'],
+        attrs: {'aria-hidden': 'false'},
+        querySelector: sel => (sel.includes('input') ? validInput : null),
+        querySelectorAll: sel => {
+            if (sel === '.form-group') return [groupValid, groupInvalid];
+            return [closeBtn, validInput, invalidInput];
+        },
+    });
+
+    const dom = setupMainDom({
+        extraElements: [['add-card-modal', preOpenedModal]],
+        querySelector: sel => {
+            if (sel === '.modal.show') return preOpenedModal;
+            if (sel === '[data-modal-open="add-card-modal"]') return triggerBtn;
+            return null;
+        },
+    });
+
+    assert.equal(activeEl, invalidInput);
+    assert.equal(preOpenedModal.hasAttribute('inert'), false);
+
+    dom.document.dispatch('keydown', {key: 'Escape'});
+    assert.equal(preOpenedModal.classList.contains('show'), false);
+    assert.equal(preOpenedModal.hasAttribute('inert'), true);
+    assert.equal(activeEl, triggerBtn);
+});
+
+test('POST form submit guard prevents double submission and pageshow resets confirmed/submitting state', () => {
+    const submitBtn = makeElement('button', {attrs: {type: 'submit'}});
+    const postForm = makeElement('form', {
+        attrs: {method: 'POST'},
+        dataset: {confirm: '確定？'},
+        querySelectorAll: sel => (sel.includes('submit') ? [submitBtn] : []),
+        _matches: sel => sel === 'form' || sel === 'form[data-confirm]',
+    });
+    postForm.submit = () => {};
+
+    const dom = setupMainDom({
+        extraQuerySelectorAll: sel => {
+            if (sel === 'form[data-confirmed], form[data-submitting]') return [postForm];
+            return undefined;
+        },
+    });
+
+    // Confirm and submit
+    const ev1 = dom.document.dispatch('submit', {target: postForm});
+    assert.equal(ev1.defaultPrevented, true);
+    dom.confirmOk.dispatchEvent({type: 'click'});
+    assert.equal(postForm.dataset.confirmed, 'true');
+    assert.equal(postForm.dataset.submitting, 'true');
+    assert.equal(submitBtn.disabled, true);
+    assert.equal(submitBtn.classList.contains('is-submitting'), true);
+
+    // Second submit while submitting is blocked
+    const ev2 = dom.document.dispatch('submit', {target: postForm});
+    assert.equal(ev2.defaultPrevented, true);
+
+    // bfcache pageshow restores form and submit button
+    dom.window.dispatch('pageshow', {persisted: true});
+    assert.equal(postForm.dataset.confirmed, undefined);
+    assert.equal(postForm.dataset.submitting, undefined);
+    assert.equal(submitBtn.disabled, false);
+    assert.equal(submitBtn.classList.contains('is-submitting'), false);
 });

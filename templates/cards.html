@@ -4,7 +4,7 @@
 {% block title %}卡片管理 - 單字庫{% endblock %}
 
 {% block styles %}
-<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='css/management.css') }}?v={{ asset_version | default('1') }}">
 {% endblock %}
 
 {% block content %}
@@ -42,8 +42,9 @@
             <input type="hidden" name="deck_id" value="{{ deck_id }}">
         {% endif %}
         <div class="search-input-wrapper">
+            <label for="card-search-input" class="sr-only">搜尋正面英文或背面中文釋義</label>
             <span class="search-icon">{{ icon('search') }}</span>
-            <input type="text" name="search" value="{{ search }}" class="form-control search-input" placeholder="搜尋正面英文或背面中文釋義...">
+            <input type="text" id="card-search-input" name="search" value="{{ search }}" class="form-control search-input" placeholder="搜尋正面英文或背面中文釋義..." aria-label="搜尋正面英文或背面中文釋義">
         </div>
         <button type="submit" class="btn btn-primary">{{ icon('search') }} 搜尋</button>
         {% if search %}

@@ -96,6 +96,12 @@ html.dark-mode {
     --focus-ring: 0 0 0 3px rgba(60, 163, 122, 0.24);
 }
 
+html.theme-switching *,
+html.theme-switching *::before,
+html.theme-switching *::after {
+    transition: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

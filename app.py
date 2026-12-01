@@ -1,6 +1,7 @@
 import logging
 import os
 from pathlib import Path
+from typing import Any
 from urllib.parse import urljoin, urlparse
 
 from flask import (
@@ -274,7 +275,7 @@ def _cards_list_redirect_url():
         if ref_parsed.path == url_for("cards_list"):
             return ref
 
-    params = {}
+    params: dict[str, Any] = {}
     search = request.values.get("search")
     page = request.values.get("page", type=int)
     deck_id = request.values.get("deck_id", type=int)
@@ -600,7 +601,7 @@ def settings():
     if request.method == "POST":
         form = EmptyForm()
         if form.validate_on_submit():
-            desired_retention = request.form.get("desired_retention")
+            desired_retention = request.form.get("desired_retention", "")
             try:
                 val = float(desired_retention)
                 if 0.7 <= val <= 0.99:

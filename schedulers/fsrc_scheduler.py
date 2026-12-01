@@ -70,7 +70,7 @@ class FsrcSchedulerImpl:
         fsrs_card.stability = card.stability
         fsrs_card.difficulty = card.difficulty
         fsrs_card.last_review = card.last_review
-        fsrs_card.due = card.due
+        fsrs_card.due = card.due if card.due is not None else now
 
         s = _get_cached_scheduler(float(retention), parameters)
         new_card, _review_log = s.review_card(fsrs_card, Rating(rating), now)
@@ -89,11 +89,16 @@ class FsrcSchedulerImpl:
                 capped_due = now + (exam_cutoff - now) / 2
             adjusted_due = capped_due
 
+        if new_card.stability is None or new_card.difficulty is None:
+            raise RuntimeError("FSRS review_card did not populate stability/difficulty")
+
         return ScheduledReview(
             next_review=adjusted_due,
             state=new_card.state.value,
-            step=new_card.step,
+            step=0 if new_card.step is None else new_card.step,
             stability=new_card.stability,
             difficulty=new_card.difficulty,
-            last_review=new_card.last_review,
+            last_review=new_card.last_review
+            if new_card.last_review is not None
+            else now,
         )

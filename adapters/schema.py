@@ -93,13 +93,13 @@ CREATE TABLE IF NOT EXISTS review_requests (
 -- 索引優化查詢效能
 CREATE INDEX IF NOT EXISTS idx_revlog_card_id ON revlog(card_id);
 CREATE INDEX IF NOT EXISTS idx_exams_date_processed ON exams(date, processed);
-CREATE INDEX IF NOT EXISTS idx_card_decks_card_id ON card_decks(card_id);
 CREATE INDEX IF NOT EXISTS idx_card_decks_deck_id ON card_decks(deck_id);
 CREATE INDEX IF NOT EXISTS idx_deck_folders_folder_id ON deck_folders(folder_id);
-CREATE INDEX IF NOT EXISTS idx_exam_decks_exam_id ON exam_decks(exam_id);
-CREATE INDEX IF NOT EXISTS idx_exam_folders_exam_id ON exam_folders(exam_id);
+CREATE INDEX IF NOT EXISTS idx_exam_decks_deck_id ON exam_decks(deck_id);
+CREATE INDEX IF NOT EXISTS idx_exam_folders_folder_id ON exam_folders(folder_id);
 CREATE INDEX IF NOT EXISTS idx_cards_next_review ON cards(next_review);
-CREATE INDEX IF NOT EXISTS idx_cards_state_reps ON cards(state, reps);
+CREATE INDEX IF NOT EXISTS idx_cards_reps_next_review ON cards(reps, next_review);
 CREATE INDEX IF NOT EXISTS idx_cards_front ON cards(front);
 CREATE INDEX IF NOT EXISTS idx_revlog_state_time ON revlog(review_state, review_time);
+CREATE INDEX IF NOT EXISTS idx_review_requests_created_at ON review_requests(created_at);
 """

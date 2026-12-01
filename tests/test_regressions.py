@@ -1,13 +1,15 @@
 from __future__ import annotations
 
-import tempfile
-import unittest
-import sqlite3
+import importlib.util
 import os
-from unittest.mock import patch
+import sqlite3
+import tempfile
+import threading
+import unittest
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from contextlib import closing
+from unittest.mock import patch
 
 from adapters.sqlite_adapter import SqliteAdapter
 from domain.models import ExamScope, ScheduledReview
@@ -30,6 +32,7 @@ class PersistenceRegressionTests(unittest.TestCase):
         self.repo = CardRepoImpl(self.adapter, FixedTimeProvider(self.now))
 
     def tearDown(self):
+        SqliteAdapter.clear_connections()
         self.temp_dir.cleanup()
 
     def test_execute_commits_mutating_statements(self):
@@ -82,10 +85,13 @@ class PersistenceRegressionTests(unittest.TestCase):
         backup_path = Path(self.temp_dir.name) / "backup.db"
         backup_database(self.db_path, backup_path)
         backup = SqliteAdapter(str(backup_path), auto_init=False)
-        self.assertEqual(
-            backup.execute("SELECT value FROM settings WHERE key = ?", ("live",)),
-            [{"value": "value"}],
-        )
+        try:
+            self.assertEqual(
+                backup.execute("SELECT value FROM settings WHERE key = ?", ("live",)),
+                [{"value": "value"}],
+            )
+        finally:
+            backup.close()
 
     def test_restore_preserves_snapshot_and_live_connection_remains_valid(self):
         self.adapter.execute("INSERT INTO settings VALUES('version','old')")
@@ -100,9 +106,12 @@ class PersistenceRegressionTests(unittest.TestCase):
             )
             self.assertEqual(live.execute("PRAGMA integrity_check").fetchone()[0], "ok")
         snapshot = SqliteAdapter(str(safety), auto_init=False)
-        self.assertEqual(
-            snapshot.execute("SELECT value FROM settings")[0]["value"], "current"
-        )
+        try:
+            self.assertEqual(
+                snapshot.execute("SELECT value FROM settings")[0]["value"], "current"
+            )
+        finally:
+            snapshot.close()
 
     def test_invalid_restore_source_never_changes_destination(self):
         source = Path(self.temp_dir.name) / "invalid.db"
@@ -274,6 +283,160 @@ class PersistenceRegressionTests(unittest.TestCase):
             self.assertEqual(db.get_deck_by_id(did)["name"], "Switched DB")
         finally:
             db.configure_database(original_path, webhook_url="")
+
+    def test_thread_local_connection_reuse_and_reset(self):
+        conn1 = self.adapter._get_conn()
+        conn2 = self.adapter._get_conn()
+        self.assertIs(conn1, conn2)
+
+        other_conns: list[sqlite3.Connection] = []
+
+        def worker():
+            other_conns.append(self.adapter._get_conn())
+
+        t = threading.Thread(target=worker)
+        t.start()
+        t.join()
+        self.assertEqual(len(other_conns), 1)
+        self.assertIsNot(conn1, other_conns[0])
+
+        self.adapter.close()
+        conn3 = self.adapter._get_conn()
+        self.assertIsNot(conn1, conn3)
+
+    def test_concurrent_begin_immediate_writes_succeed_without_sqlite_busy(self):
+        repo = FolderDeckRepoImpl(self.adapter, FixedTimeProvider(self.now))
+        errors: list[Exception] = []
+
+        def writer(idx: int):
+            try:
+                for j in range(10):
+                    repo.create_deck(f"concurrent_{idx}_{j}")
+            except Exception as exc:  # pragma: no cover - diagnostic capture
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(repo.list_all_decks()), 40)
+
+    def test_optimized_indexes_and_legacy_index_cleanup(self):
+        indexes = {
+            row["name"]
+            for row in self.adapter.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            )
+        }
+        for dropped in (
+            "idx_card_decks_card_id",
+            "idx_exam_decks_exam_id",
+            "idx_exam_folders_exam_id",
+            "idx_cards_state_reps",
+        ):
+            self.assertNotIn(dropped, indexes)
+
+        for expected in (
+            "idx_cards_reps_next_review",
+            "idx_exam_decks_deck_id",
+            "idx_exam_folders_folder_id",
+            "idx_review_requests_created_at",
+            "idx_folders_name_unique",
+            "idx_decks_name_unique",
+        ):
+            self.assertIn(expected, indexes)
+
+    def test_compatibility_safe_uniqueness_handles_clean_and_legacy_duplicate_dbs(self):
+        repo = FolderDeckRepoImpl(self.adapter, FixedTimeProvider(self.now))
+        fid = repo.create_folder("Vocabulary")
+        with self.assertRaises(ValueError):
+            repo.create_folder("  vocabulary ")
+        repo.create_deck("TOEIC", [fid])
+        with self.assertRaises(ValueError):
+            repo.create_deck(" toeic ")
+        did2 = repo.create_deck("IELTS")
+        with self.assertRaises(ValueError):
+            repo.update_deck(did2, " toeic ")
+
+        # Legacy DB with pre-existing duplicate folder/deck names must still boot safely
+        legacy_path = Path(self.temp_dir.name) / "legacy_dups.db"
+        raw = sqlite3.connect(legacy_path)
+        try:
+            raw.execute(
+                "CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)"
+            )
+            raw.execute(
+                "CREATE TABLE decks (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL)"
+            )
+            raw.execute(
+                "INSERT INTO folders (name) VALUES ('DupFolder'), ('DupFolder')"
+            )
+            raw.execute("INSERT INTO decks (name) VALUES ('DupDeck'), ('DupDeck')")
+            raw.commit()
+        finally:
+            raw.close()
+
+        with self.assertLogs("adapters.sqlite_adapter", level="WARNING"):
+            legacy_adapter = SqliteAdapter(str(legacy_path))
+        try:
+            legacy_indexes = {
+                row["name"]
+                for row in legacy_adapter.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+            self.assertNotIn("idx_folders_name_unique", legacy_indexes)
+            self.assertNotIn("idx_decks_name_unique", legacy_indexes)
+        finally:
+            legacy_adapter.close()
+
+    def test_review_requests_ttl_cleanup_purges_old_entries(self):
+        card_id, _ = self.repo.add("ttl-word", "meaning", "recognize", [])
+        old_time = self.now - timedelta(days=8)
+        recent_time = self.now - timedelta(days=2)
+        self.adapter.execute(
+            "INSERT INTO review_requests (request_id, card_id, created_at) VALUES (?, ?, ?)",
+            ("stale-req", card_id, old_time.isoformat()),
+        )
+        self.adapter.execute(
+            "INSERT INTO review_requests (request_id, card_id, created_at) VALUES (?, ?, ?)",
+            ("recent-req", card_id, recent_time.isoformat()),
+        )
+        review = ScheduledReview(
+            next_review=self.now + timedelta(days=1),
+            state=1,
+            step=1,
+            stability=1.0,
+            difficulty=5.0,
+            last_review=self.now,
+        )
+        self.repo.save_review_with_log(
+            card_id, review, 1, 0, self.now, 3, 0, request_id="fresh-req"
+        )
+        remaining = {
+            r["request_id"]
+            for r in self.adapter.execute("SELECT request_id FROM review_requests")
+        }
+        self.assertEqual(remaining, {"recent-req", "fresh-req"})
+
+    def test_importing_database_does_not_eagerly_create_default_db_file(self):
+        unused_db = Path(self.temp_dir.name) / "unused.db"
+        with patch.dict(
+            os.environ,
+            {"DATABASE_PATH": str(unused_db), "DISCORD_WEBHOOK_URL": ""},
+        ):
+            spec = importlib.util.spec_from_file_location(
+                "_probe_lazy_database",
+                Path(__file__).resolve().parent.parent / "database.py",
+            )
+            assert spec is not None and spec.loader is not None
+            probe_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(probe_mod)
+            self.assertIsNotNone(probe_mod.parse_db_datetime("2026-09-07T00:00:00Z"))
+        self.assertFalse(unused_db.exists())
 
 
 if __name__ == "__main__":

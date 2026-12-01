@@ -90,10 +90,12 @@ class ReportRegressionTests(unittest.TestCase):
             ((self.now + timedelta(days=10)).isoformat(), card),
         )
         exam = self.adapter.transaction(
-            lambda conn: conn.execute(
-                "INSERT INTO exams(name,date) VALUES(?,?)",
-                ("same day", (self.now + timedelta(seconds=30)).isoformat()),
-            ).lastrowid
+            lambda conn: (
+                conn.execute(
+                    "INSERT INTO exams(name,date) VALUES(?,?)",
+                    ("same day", (self.now + timedelta(seconds=30)).isoformat()),
+                ).lastrowid
+            )
         )
         self.adapter.execute("INSERT INTO exam_decks VALUES(?,?)", (exam, self.deck))
         plans = self.scheduler.distribute(exam, now=self.now)
@@ -236,6 +238,131 @@ class ReportRegressionTests(unittest.TestCase):
         self.assertEqual(len(due.new_cards), 1100)
         rows, total = self.cards.list({"deck_id": self.deck}, limit=1100)
         self.assertEqual((len(rows), total), (1100, 1100))
+
+    def test_fsrs_guards_state_zero_when_reps_positive(self):
+        scheduler = FsrcSchedulerImpl()
+        with_stats = CardState(
+            1, 0, 0, 4.0, 5.0, self.now - timedelta(days=1), self.now, 2, 0
+        )
+        res_stats = scheduler.review(with_stats, 3, self.now, 0.9)
+        self.assertGreater(res_stats.next_review, self.now)
+
+        without_stats = CardState(1, 0, 0, None, None, None, self.now, 1, 0)
+        res_no_stats = scheduler.review(without_stats, 3, self.now, 0.9)
+        self.assertGreater(res_no_stats.next_review, self.now)
+
+    def test_exam_scheduler_uses_explicit_now_for_day_cutoff_and_utc8_distribute(self):
+        # 18:00 UTC = 02:00 UTC+8 (before 04:00 rollover); 22:00 UTC = 06:00 UTC+8 (after rollover)
+        fixed_now = datetime(2026, 9, 9, 18, 0, tzinfo=timezone.utc)
+        self.time.set_now(fixed_now)
+        c1, _ = self.cards.add("rollover-card", "meaning", "recognize", [self.deck])
+        # Mark card as reviewed, due at 21:00 UTC (= 05:00 UTC+8 next study day)
+        due_dt = datetime(2026, 9, 9, 21, 0, tzinfo=timezone.utc)
+        self.adapter.execute(
+            "UPDATE cards SET reps=1, state=2, next_review=? WHERE id=?",
+            (due_dt.isoformat(), c1),
+        )
+        # Passing explicit `now` after 20:00 UTC (next study day) must see c1 as due
+        after_rollover = datetime(2026, 9, 9, 20, 30, tzinfo=timezone.utc)
+        due_after = self.scheduler.get_due_cards(
+            {"deck_id": self.deck}, after_rollover, 0
+        )
+        self.assertEqual([c.id for c in due_after.due_cards], [c1])
+        # Passing `now` before 20:00 UTC must NOT see c1 (due next study day) as due
+        due_before = self.scheduler.get_due_cards({"deck_id": self.deck}, fixed_now, 0)
+        self.assertEqual(due_before.due_cards, [])
+        stats_after = self.scheduler.get_today_summary_stats(after_rollover, 0)
+        self.assertEqual(stats_after["general_due_count"], 1)
+
+    def test_late_card_addition_via_add_import_and_update_distributes_before_exam(self):
+        exam_date = (self.now + timedelta(days=12)).isoformat()
+        self.scheduler.create_exam("Late Exam", exam_date, deck_ids=[self.deck])
+        cutoff = self.now + timedelta(days=5)  # exam_date - 7 days
+
+        # 1. Single card add()
+        added_ids = []
+        for i in range(12):
+            cid, _ = self.cards.add(
+                f"late_single_{i}", "meaning", "recognize", [self.deck]
+            )
+            added_ids.append(cid)
+        scheduled_dates = set()
+        for cid in added_ids:
+            card = self.cards.get_by_id(cid)
+            assert card is not None
+            dt = self.time.parse_iso(card.next_review)
+            assert dt is not None
+            self.assertLess(dt, cutoff)
+            scheduled_dates.add(dt.date())
+        self.assertGreater(len(scheduled_dates), 1)
+
+        # 2. import_csv()
+        csv_text = "\n".join(f"late_csv_{i},m_{i}" for i in range(15))
+        self.cards.import_csv(csv_text, [self.deck], "recognize")
+        csv_rows, _ = self.cards.list(
+            {"deck_id": self.deck}, search="late_csv_", limit=20
+        )
+        csv_dates = set()
+        for row in csv_rows:
+            dt = self.time.parse_iso(row.next_review)
+            assert dt is not None
+            self.assertLess(dt, cutoff)
+            csv_dates.add(dt.date())
+        self.assertGreater(len(csv_dates), 1)
+
+        # 3. update() moving an unlearned card from another deck into exam deck
+        other_deck = self.decks.create_deck("Other")
+        moved_id, _ = self.cards.add("late_moved", "m", "recognize", [other_deck])
+        self.adapter.execute(
+            "UPDATE cards SET next_review = ? WHERE id = ?",
+            ((self.now + timedelta(days=30)).isoformat(), moved_id),
+        )
+        self.cards.update(moved_id, "late_moved", "m", "recognize", [self.deck])
+        moved_card = self.cards.get_by_id(moved_id)
+        assert moved_card is not None
+        moved_dt = self.time.parse_iso(moved_card.next_review)
+        assert moved_dt is not None
+        self.assertLess(moved_dt, cutoff)
+
+    def test_back_length_limit_enforced_on_add_update_and_merge(self):
+        long_back = "a" * 10001
+        with self.assertRaises(ValueError):
+            self.cards.add("too-long-back", long_back, "recognize", [self.deck])
+
+        cid, _ = self.cards.add("merge-limit", "b" * 6000, "recognize", [self.deck])
+        with self.assertRaises(ValueError):
+            self.cards.add("merge-limit", "c" * 5000, "recognize", [self.deck])
+        with self.assertRaises(ValueError):
+            self.cards.update(cid, "merge-limit", long_back, "recognize", [self.deck])
+
+    def test_get_all_exams_active_only_and_process_expired_dedup_overlap(self):
+        deck_b = self.decks.create_deck("B")
+        c1, _ = self.cards.add(
+            "shared_exam_word", "m", "recognize", [self.deck, deck_b]
+        )
+        past_1 = (self.now - timedelta(days=2)).isoformat()
+        past_2 = (self.now - timedelta(days=1)).isoformat()
+        future_date = (self.now + timedelta(days=10)).isoformat()
+
+        self.scheduler.create_exam("Past 1", past_1, deck_ids=[self.deck])
+        self.scheduler.create_exam("Past 2", past_2, deck_ids=[self.deck, deck_b])
+        future_id = self.scheduler.create_exam(
+            "Future", future_date, deck_ids=[self.deck, deck_b]
+        )
+
+        # Fast-path: calling process_expired before any exam expires returns []
+        self.scheduler.process_expired(self.now - timedelta(days=5))
+
+        # Active only before processing excludes expired exams
+        active_before = self.scheduler.get_all_exams(active_only=True)
+        self.assertEqual([e.id for e in active_before], [future_id])
+        self.assertEqual(len(self.scheduler.get_all_exams(active_only=False)), 3)
+
+        plans = self.scheduler.process_expired(self.now)
+        # Overlap between Past 1 and Past 2 on self.deck must distribute c1 only once
+        self.assertEqual([p.card_id for p in plans], [c1])
+        # Second call hits fast-path and returns []
+        self.assertEqual(self.scheduler.process_expired(self.now), [])
 
 
 if __name__ == "__main__":

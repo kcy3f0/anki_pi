@@ -1,8 +1,10 @@
 # repos/folder_deck_repo.py
 from __future__ import annotations
+
 import sqlite3
+
+from domain.models import DeckRow, FolderWithDecks
 from domain.protocols import DatabaseAdapter, TimeProvider
-from domain.models import FolderWithDecks, DeckRow
 
 
 class FolderDeckRepoImpl:
@@ -13,7 +15,7 @@ class FolderDeckRepoImpl:
     def list_folders_with_decks(self) -> tuple[list[FolderWithDecks], list[DeckRow]]:
         now = self.time.now_utc()
         now_str = self.time.format_iso(now)
-        day_cutoff_str = self.time.format_iso(self.time.day_cutoff_utc())
+        day_cutoff_str = self.time.format_iso(self.time.day_cutoff_utc(now))
 
         def _tx(conn):
             folders = conn.execute("SELECT * FROM folders").fetchall()
@@ -51,7 +53,7 @@ class FolderDeckRepoImpl:
             return folders, stats_rows, deck_folders_rows, unassigned_decks
 
         folders, stats_rows, deck_folders_rows, unassigned_decks = (
-            self.adapter.transaction(_tx)
+            self.adapter.transaction(_tx, immediate=False)
         )
 
         deck_stats = {
@@ -87,13 +89,23 @@ class FolderDeckRepoImpl:
         return folder_list, unassigned_list
 
     def create_folder(self, name: str) -> int:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("資料夾名稱不能為空！")
+
         def _tx(conn):
             cur = conn.cursor()
+            dup = cur.execute(
+                "SELECT id FROM folders WHERE LOWER(TRIM(name)) = LOWER(?)",
+                (clean_name,),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"資料夾「{clean_name}」已存在！")
             try:
-                cur.execute("INSERT INTO folders (name) VALUES (?)", (name.strip(),))
+                cur.execute("INSERT INTO folders (name) VALUES (?)", (clean_name,))
                 return cur.lastrowid
             except sqlite3.IntegrityError:
-                raise ValueError(f"資料夾「{name.strip()}」已存在！")
+                raise ValueError(f"資料夾「{clean_name}」已存在！")
 
         return self.adapter.transaction(_tx)
 
@@ -105,13 +117,23 @@ class FolderDeckRepoImpl:
         self.adapter.transaction(_tx)
 
     def create_deck(self, name: str, folder_ids: list[int] | None = None) -> int:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("牌組名稱不能為空！")
+
         def _tx(conn):
             cur = conn.cursor()
+            dup = cur.execute(
+                "SELECT id FROM decks WHERE LOWER(TRIM(name)) = LOWER(?)",
+                (clean_name,),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"牌組「{clean_name}」已存在！")
             try:
-                cur.execute("INSERT INTO decks (name) VALUES (?)", (name.strip(),))
+                cur.execute("INSERT INTO decks (name) VALUES (?)", (clean_name,))
                 deck_id = cur.lastrowid
             except sqlite3.IntegrityError:
-                raise ValueError(f"牌組「{name.strip()}」已存在！")
+                raise ValueError(f"牌組「{clean_name}」已存在！")
             if folder_ids:
                 try:
                     cur.executemany(
@@ -133,15 +155,24 @@ class FolderDeckRepoImpl:
     ) -> None:
         if card_type not in (None, "recognize", "spell"):
             raise ValueError("無效的卡片類型！")
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("牌組名稱不能為空！")
 
         def _tx(conn):
             cur = conn.cursor()
+            dup = cur.execute(
+                "SELECT id FROM decks WHERE LOWER(TRIM(name)) = LOWER(?) AND id != ?",
+                (clean_name, deck_id),
+            ).fetchone()
+            if dup:
+                raise ValueError(f"牌組名稱「{clean_name}」已被其他牌組使用！")
             try:
                 cur.execute(
-                    "UPDATE decks SET name = ? WHERE id = ?", (name.strip(), deck_id)
+                    "UPDATE decks SET name = ? WHERE id = ?", (clean_name, deck_id)
                 )
             except sqlite3.IntegrityError:
-                raise ValueError(f"牌組名稱「{name.strip()}」已被其他牌組使用！")
+                raise ValueError(f"牌組名稱「{clean_name}」已被其他牌組使用！")
             if cur.rowcount == 0:
                 raise ValueError("找不到該牌組！")
             cur.execute("DELETE FROM deck_folders WHERE deck_id = ?", (deck_id,))

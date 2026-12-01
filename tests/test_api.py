@@ -108,6 +108,41 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         submit.assert_called_once_with(1, 3, "request-1")
 
+    def test_rejects_boolean_rating_and_card_id_and_handles_duration_and_500(self):
+        for payload in (
+            {"card_id": True, "rating": 3, "request_id": "b1"},
+            {"card_id": 1, "rating": True, "request_id": "b2"},
+            {"card_id": 1, "rating": False, "request_id": "b3"},
+            {"card_id": 1, "rating": 3, "request_id": "d1", "duration": -1},
+            {"card_id": 1, "rating": 3, "request_id": "d2", "duration": True},
+            {"card_id": 1, "rating": 3, "request_id": "d3", "duration": "abc"},
+        ):
+            resp = self.client.post("/study/api/review", json=payload)
+            self.assertEqual(resp.status_code, 400, msg=repr(payload))
+
+        with patch(
+            "app.db.submit_card_review", return_value="2026-09-07T00:00:00+00:00"
+        ) as submit:
+            resp = self.client.post(
+                "/study/api/review",
+                json={
+                    "card_id": 2,
+                    "rating": 4,
+                    "request_id": "dur-clamped",
+                    "duration": 9999999,
+                },
+            )
+        self.assertEqual(resp.status_code, 200)
+        submit.assert_called_once_with(2, 4, "dur-clamped", duration=600_000)
+
+        with patch("app.db.submit_card_review", side_effect=RuntimeError("db failure")):
+            err_resp = self.client.post(
+                "/study/api/review",
+                json={"card_id": 2, "rating": 3, "request_id": "err-500"},
+            )
+        self.assertEqual(err_resp.status_code, 500)
+        self.assertEqual(err_resp.get_json(), {"error": "Internal server error"})
+
 
 class ReportApiTests(unittest.TestCase):
     def setUp(self):
@@ -313,6 +348,74 @@ class ReportApiTests(unittest.TestCase):
             "card_id,review_time,review_rating,review_state,review_duration", text
         )
         self.assertIn(f"{c1},", text)
+
+    def test_index_card_and_import_validation_errors_stay_on_index_modal(self):
+        add_err = self.client.post(
+            "/cards/add",
+            data={
+                "source": "index",
+                "front": "idx-word",
+                "back": "idx-back",
+                "card_type": "recognize",
+            },
+        )
+        self.assertEqual(add_err.status_code, 200)
+        add_body = add_err.get_data(as_text=True)
+        self.assertIn('id="add-card-modal" class="modal show"', add_body)
+        self.assertIn("idx-word", add_body)
+
+        import_err = self.client.post(
+            "/cards/import",
+            data={
+                "csv_text": "x" * 501 + ",bad",
+                "card_type": "recognize",
+                "decks": str(self.deck),
+            },
+            headers={"Referer": "http://localhost/"},
+        )
+        self.assertEqual(import_err.status_code, 200)
+        import_body = import_err.get_data(as_text=True)
+        self.assertIn('id="import-cards-modal" class="modal show"', import_body)
+
+    def test_review_duration_stored_in_revlog_and_security_headers_present(self):
+        c1, _ = db.add_card("dur-word", "meaning", "recognize", [self.deck])
+        resp = self.client.post(
+            "/study/api/review",
+            json={
+                "card_id": c1,
+                "rating": 3,
+                "request_id": "dur-req-1",
+                "review_duration": 3450,
+            },
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+        self.assertEqual(resp.headers.get("X-Frame-Options"), "SAMEORIGIN")
+        self.assertEqual(
+            resp.headers.get("Referrer-Policy"), "strict-origin-when-cross-origin"
+        )
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+        logs = db._adapter.execute(
+            "SELECT review_duration FROM revlog WHERE card_id = ?", (c1,)
+        )
+        self.assertEqual(logs, [{"review_duration": 3450}])
+
+    def test_settings_fsrs_weights_empty_default_and_reset(self):
+        try:
+            get_resp = self.client.get("/settings")
+            self.assertEqual(get_resp.status_code, 200)
+            self.assertNotIn(
+                "預設 (尚未最佳化)</textarea>", get_resp.get_data(as_text=True)
+            )
+
+            reset_resp = self.client.post(
+                "/settings/update-weights",
+                data={"fsrs_weights": "預設 (尚未最佳化)"},
+            )
+            self.assertEqual(reset_resp.status_code, 302)
+            self.assertEqual(db.get_setting("fsrs_weights"), "")
+        finally:
+            db._adapter.execute("DELETE FROM settings WHERE key = 'fsrs_weights'")
 
 
 if __name__ == "__main__":

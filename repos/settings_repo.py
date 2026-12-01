@@ -1,5 +1,8 @@
 # repos/settings_repo.py
 from __future__ import annotations
+
+from typing import Any
+
 from domain.protocols import DatabaseAdapter
 
 
@@ -13,6 +16,17 @@ class SettingsRepoImpl:
             return rows[0]["value"]
         return default
 
+    def get_many(self, keys: tuple[str, ...], conn: Any = None) -> dict[str, str]:
+        if not keys:
+            return {}
+        placeholders = ",".join("?" for _ in keys)
+        sql = f"SELECT key, value FROM settings WHERE key IN ({placeholders})"
+        if conn is not None:
+            rows = conn.execute(sql, keys).fetchall()
+            return {r["key"]: r["value"] for r in rows if r["value"] is not None}
+        rows = self.adapter.execute(sql, keys)
+        return {r["key"]: r["value"] for r in rows if r["value"] is not None}
+
     def set(self, key: str, value: str) -> None:
         def _tx(conn):
             cur = conn.cursor()
@@ -25,3 +39,15 @@ class SettingsRepoImpl:
                 )
 
         self.adapter.transaction(_tx)
+
+    def clear_all_data(self) -> None:
+        def _clear(conn):
+            # Related rows (including logs) are removed by foreign-key cascades.
+            conn.execute("DELETE FROM cards")
+            conn.execute("DELETE FROM decks")
+            conn.execute("DELETE FROM folders")
+            conn.execute("DELETE FROM exams")
+            conn.execute("DELETE FROM sqlite_sequence")
+            conn.execute("DELETE FROM settings WHERE key = 'learning_reset_revlog_id'")
+
+        self.adapter.transaction(_clear)

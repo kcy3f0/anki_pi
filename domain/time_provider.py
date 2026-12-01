@@ -30,10 +30,14 @@ class SystemTimeProvider:
         return datetime.now(timezone.utc)
 
     def day_cutoff_utc(
-        self, tz_offset_hours: int = 8, rollover_hour: int = 4
+        self,
+        now: datetime | None = None,
+        tz_offset_hours: int = 8,
+        rollover_hour: int = 4,
     ) -> datetime:
+        base = now if now is not None else self.now_utc()
         return _compute_day_cutoff_utc(
-            self.now_utc(), tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
+            base, tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
         )
 
     def parse_iso(self, text: str) -> datetime | None:
@@ -108,10 +112,14 @@ class FixedTimeProvider:
         self._now += td
 
     def day_cutoff_utc(
-        self, tz_offset_hours: int = 8, rollover_hour: int = 4
+        self,
+        now: datetime | None = None,
+        tz_offset_hours: int = 8,
+        rollover_hour: int = 4,
     ) -> datetime:
+        base = now if now is not None else self._now
         return _compute_day_cutoff_utc(
-            self._now, tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
+            base, tz_offset_hours=tz_offset_hours, rollover_hour=rollover_hour
         )
 
     def parse_iso(self, text: str) -> datetime | None:

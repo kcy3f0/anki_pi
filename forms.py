@@ -56,7 +56,11 @@ class CardForm(FlaskForm):
         ],
     )
     back = TextAreaField(
-        "背面 (中文)", validators=[DataRequired(message="請輸入背面中文")]
+        "背面 (中文)",
+        validators=[
+            DataRequired(message="請輸入背面中文"),
+            Length(max=10000, message="背面最多 10000 個字元"),
+        ],
     )
     card_type = SelectField(
         "卡片類型",

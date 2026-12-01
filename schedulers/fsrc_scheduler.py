@@ -1,9 +1,22 @@
 # schedulers/fsrc_scheduler.py
 from __future__ import annotations
+
 import math
-from datetime import datetime, timezone, timedelta
-from fsrs import Scheduler, Card, Rating, State
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+
+from fsrs import Card, Rating, Scheduler, State
+
 from domain.models import CardState, ScheduledReview
+
+
+@lru_cache(maxsize=32)
+def _get_cached_scheduler(
+    desired_retention: float, parameters: tuple[float, ...] | None
+) -> Scheduler:
+    if parameters is not None:
+        return Scheduler(parameters=parameters, desired_retention=desired_retention)
+    return Scheduler(desired_retention=desired_retention)
 
 
 class FsrcSchedulerImpl:
@@ -19,7 +32,18 @@ class FsrcSchedulerImpl:
             raise ValueError("FSRS parameters must all be finite numbers")
         # Let the installed FSRS version enforce its parameter bounds now,
         # before a bad setting can make every review request fail.
-        Scheduler(parameters=weights)
+        _get_cached_scheduler(0.9, weights)
+
+    @staticmethod
+    def _resolve_initial_state(card: CardState) -> State:
+        if card.reps <= 0:
+            return State.Learning
+        has_memory_stats = card.stability is not None and card.difficulty is not None
+        if card.state in (1, 2, 3) and (card.state == 1 or has_memory_stats):
+            return State(card.state)
+        if has_memory_stats:
+            return State.Review
+        return State.Learning
 
     def review(
         self,
@@ -41,18 +65,14 @@ class FsrcSchedulerImpl:
             raise ValueError("desired_retention must be between 0 and 1")
 
         fsrs_card = Card()
-        fsrs_card.state = State(card.state) if card.reps > 0 else State.Learning
+        fsrs_card.state = self._resolve_initial_state(card)
         fsrs_card.step = card.step
         fsrs_card.stability = card.stability
         fsrs_card.difficulty = card.difficulty
         fsrs_card.last_review = card.last_review
         fsrs_card.due = card.due
 
-        s = (
-            Scheduler(parameters=parameters, desired_retention=retention)
-            if parameters is not None
-            else Scheduler(desired_retention=retention)
-        )
+        s = _get_cached_scheduler(float(retention), parameters)
         new_card, _review_log = s.review_card(fsrs_card, Rating(rating), now)
 
         adjusted_due = new_card.due

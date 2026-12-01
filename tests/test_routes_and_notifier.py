@@ -86,6 +86,37 @@ class RouteSecurityAndErrorTests(unittest.TestCase):
         self.assertEqual(html_resp.status_code, 302)
         self.assertTrue(html_resp.location.endswith("/"))
 
+    def test_config_enforces_secret_key_in_production_and_static_cache_max_age(
+        self,
+    ) -> None:
+        import importlib
+        import config as cfg
+
+        orig_env = {
+            k: os.environ.get(k)
+            for k in ("SECRET_KEY", "FLASK_ENV", "ANKI_PI_ENV", "FLASK_DEBUG")
+        }
+        try:
+            for env_key in ("FLASK_ENV", "ANKI_PI_ENV"):
+                os.environ.pop("SECRET_KEY", None)
+                os.environ.pop("FLASK_ENV", None)
+                os.environ.pop("ANKI_PI_ENV", None)
+                os.environ[env_key] = "production"
+                with self.assertRaises(RuntimeError):
+                    importlib.reload(cfg)
+
+            os.environ["SECRET_KEY"] = "prod-secret"
+            os.environ["FLASK_DEBUG"] = "False"
+            importlib.reload(cfg)
+            self.assertEqual(cfg.Config.SEND_FILE_MAX_AGE_DEFAULT, 3600)
+        finally:
+            for k, v in orig_env.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            importlib.reload(cfg)
+
 
 class FolderDeckCardRoutesTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -399,6 +430,14 @@ class StudySettingsAndExamRoutesTests(unittest.TestCase):
             "/exams/import", data={"csv_text": "bad-row-only"}
         )
         self.assertEqual(import_empty.status_code, 200)
+        import_body = import_empty.get_data(as_text=True)
+        self.assertIn("匯入失敗", import_body)
+
+        with patch(
+            "app.render_template", wraps=__import__("flask").render_template
+        ) as rt:
+            self.client.post("/exams/import", data={"csv_text": "bad-row-only"})
+        self.assertEqual(rt.call_args.kwargs.get("active_exam_tab"), "import")
 
         del_resp = self.client.post(f"/exams/delete/{exams[0]['id']}")
         self.assertEqual(del_resp.status_code, 302)

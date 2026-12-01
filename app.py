@@ -1,4 +1,8 @@
-from domain.models import DailyNewLimitReached
+import logging
+import os
+from pathlib import Path
+from urllib.parse import urljoin, urlparse
+
 from flask import (
     Flask,
     Response,
@@ -10,21 +14,20 @@ from flask import (
     stream_with_context,
     url_for,
 )
-from flask_wtf.csrf import CSRFProtect, CSRFError
-from urllib.parse import urlparse, urljoin
-import os
-import logging
+from flask_wtf.csrf import CSRFError, CSRFProtect
+
 from config import Config
 import database as db
+from domain.models import DailyNewLimitReached
 from forms import (
-    FolderForm,
+    CardForm,
     DeckForm,
     EditDeckForm,
-    CardForm,
-    ImportForm,
     EmptyForm,
     ExamForm,
     ExamImportForm,
+    FolderForm,
+    ImportForm,
 )
 
 # 設定日誌
@@ -37,6 +40,22 @@ app = Flask(__name__)
 app.config.from_object(Config)
 csrf = CSRFProtect(app)
 
+_MAX_REVIEW_DURATION_MS = 600_000
+
+
+def _compute_asset_version() -> str:
+    static_dir = Path(__file__).resolve().parent / "static"
+    try:
+        mtimes = [p.stat().st_mtime for p in static_dir.rglob("*") if p.is_file()]
+        if mtimes:
+            return str(int(max(mtimes)))
+    except OSError:
+        pass
+    return "1"
+
+
+ASSET_VERSION = _compute_asset_version()
+
 
 def is_safe_url(target):
     if not target:
@@ -44,6 +63,32 @@ def is_safe_url(target):
     ref_url = urlparse(request.host_url)
     test_url = urlparse(urljoin(request.host_url, target))
     return test_url.scheme in ("http", "https") and ref_url.netloc == test_url.netloc
+
+
+def _flash_form_errors(form, prefix: str) -> None:
+    for _field, errors in form.errors.items():
+        for error in errors:
+            flash(f"{prefix}: {error}", "danger")
+
+
+def _is_submitted_from_index() -> bool:
+    if request.form.get("source") == "index":
+        return True
+    ref = request.referrer
+    return bool(ref and is_safe_url(ref) and urlparse(ref).path == url_for("index"))
+
+
+@app.after_request
+def add_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    if (
+        request.path.startswith("/study/api/")
+        or request.path == "/settings/export-revlog"
+    ):
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @app.errorhandler(CSRFError)
@@ -65,33 +110,41 @@ def handle_csrf_error(e):
 
 
 @app.context_processor
-def inject_empty_form():
-    return dict(empty_form=EmptyForm())
+def inject_template_globals():
+    return dict(empty_form=EmptyForm(), asset_version=ASSET_VERSION)
 
 
-def _render_index_page(folder_form=None, deck_form=None):
+def _render_index_page(
+    folder_form=None,
+    deck_form=None,
+    card_form=None,
+    import_form=None,
+    active_modal=None,
+):
     db.process_expired_exams()
     folders, unassigned_decks = db.get_folders_with_decks()
 
-    folders_all = db.get_all_folders()
-    decks_all = db.get_all_decks()
+    decks_map = {d["id"]: d for f in folders for d in f["decks"]}
+    for d in unassigned_decks:
+        decks_map.setdefault(d["id"], d)
+    deck_choices = [(did, decks_map[did]["name"]) for did in sorted(decks_map)]
+    folder_choices = [(f["id"], f["name"]) for f in folders]
 
     if folder_form is None:
         folder_form = FolderForm(formdata=None)
     if deck_form is None:
         deck_form = DeckForm(formdata=None)
-    deck_form.folders.choices = [(f["id"], f["name"]) for f in folders_all]
+    deck_form.folders.choices = folder_choices
 
-    card_form = CardForm(formdata=None)
-    card_form.decks.choices = [(d["id"], d["name"]) for d in decks_all]
+    if card_form is None:
+        card_form = CardForm(formdata=None)
+    card_form.decks.choices = deck_choices
 
-    import_form = ImportForm(formdata=None)
-    import_form.decks.choices = [(d["id"], d["name"]) for d in decks_all]
+    if import_form is None:
+        import_form = ImportForm(formdata=None)
+    import_form.decks.choices = deck_choices
 
-    all_exams = db.get_all_exams()
-    upcoming_exams = [
-        e for e in all_exams if not e["is_expired"] and e["processed"] == 0
-    ]
+    upcoming_exams = db.get_all_exams(active_only=True)
     today_stats = db.get_today_summary_stats()
 
     return render_template(
@@ -104,6 +157,7 @@ def _render_index_page(folder_form=None, deck_form=None):
         import_form=import_form,
         upcoming_exams=upcoming_exams,
         today_stats=today_stats,
+        active_modal=active_modal,
     )
 
 
@@ -126,9 +180,7 @@ def add_folder():
         except ValueError as e:
             flash(f"資料夾建立失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"資料夾建立失敗: {error}", "danger")
+        _flash_form_errors(form, "資料夾建立失敗")
 
     return _render_index_page(folder_form=form)
 
@@ -158,9 +210,7 @@ def add_deck():
         except ValueError as e:
             flash(f"牌組建立失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"牌組建立失敗: {error}", "danger")
+        _flash_form_errors(form, "牌組建立失敗")
 
     return _render_index_page(deck_form=form)
 
@@ -290,13 +340,16 @@ def add_card():
             referrer = request.referrer
             if referrer and is_safe_url(referrer):
                 return redirect(referrer)
+            if request.form.get("source") == "index":
+                return redirect(url_for("index"))
             return redirect(url_for("cards_list"))
         except ValueError as e:
             flash(f"建立失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"建立失敗: {error}", "danger")
+        _flash_form_errors(form, "建立失敗")
+
+    if _is_submitted_from_index():
+        return _render_index_page(card_form=form, active_modal="add-card-modal")
     return _render_cards_page(card_form=form, active_modal="add-card-modal")
 
 
@@ -360,13 +413,16 @@ def import_csv():
             referrer = request.referrer
             if referrer and is_safe_url(referrer):
                 return redirect(referrer)
+            if request.form.get("source") == "index":
+                return redirect(url_for("index"))
             return redirect(url_for("cards_list"))
         except ValueError as e:
             flash(f"匯入失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"匯入失敗: {error}", "danger")
+        _flash_form_errors(form, "匯入失敗")
+
+    if _is_submitted_from_index():
+        return _render_index_page(import_form=form, active_modal="import-cards-modal")
     return _render_cards_page(import_form=form, active_modal="import-cards-modal")
 
 
@@ -428,33 +484,39 @@ def study_today_general():
 
 @app.route("/study/api/cards")
 def get_study_cards_api():
-    db.process_expired_exams()
-    mode_type = request.args.get("type")
-    mode_id = request.args.get("id", type=int)
+    try:
+        db.process_expired_exams()
+        mode_type = request.args.get("type")
+        mode_id = request.args.get("id", type=int)
 
-    if mode_type in ("deck", "folder", "exam") and (mode_id is None or mode_id <= 0):
-        return jsonify({"error": "Invalid id"}), 400
+        if mode_type in ("deck", "folder", "exam") and (
+            mode_id is None or mode_id <= 0
+        ):
+            return jsonify({"error": "Invalid id"}), 400
 
-    if mode_type == "deck":
-        result = db.get_study_cards(deck_id=mode_id)
-    elif mode_type == "folder":
-        result = db.get_study_cards(folder_id=mode_id)
-    elif mode_type == "exam":
-        result = db.get_study_cards(exam_id=mode_id)
-    elif mode_type == "today_exams":
-        result = db.get_today_cards(only_exams=True)
-    elif mode_type == "today_general":
-        result = db.get_today_cards(only_exams=False)
-    else:
-        return jsonify({"error": "Invalid type"}), 400
+        if mode_type == "deck":
+            result = db.get_study_cards(deck_id=mode_id)
+        elif mode_type == "folder":
+            result = db.get_study_cards(folder_id=mode_id)
+        elif mode_type == "exam":
+            result = db.get_study_cards(exam_id=mode_id)
+        elif mode_type == "today_exams":
+            result = db.get_today_cards(only_exams=True)
+        elif mode_type == "today_general":
+            result = db.get_today_cards(only_exams=False)
+        else:
+            return jsonify({"error": "Invalid type"}), 400
 
-    return jsonify(
-        {
-            "new_cards": result.new_cards,
-            "due_cards": result.due_cards,
-            "next_due_at": getattr(result, "next_due_at", None),
-        }
-    )
+        return jsonify(
+            {
+                "new_cards": result.new_cards,
+                "due_cards": result.due_cards,
+                "next_due_at": getattr(result, "next_due_at", None),
+            }
+        )
+    except Exception:
+        logger.exception("讀取學習卡片時發生未預期錯誤")
+        return jsonify({"error": "Internal server error"}), 500
 
 
 @app.route("/study/api/review", methods=["POST"])
@@ -463,9 +525,14 @@ def review_card_api():
     if not data or "card_id" not in data or "rating" not in data:
         return jsonify({"error": "Missing parameters"}), 400
 
+    raw_card_id = data["card_id"]
+    raw_rating = data["rating"]
+    if isinstance(raw_card_id, bool) or isinstance(raw_rating, bool):
+        return jsonify({"error": "Invalid parameters"}), 400
+
     try:
-        card_id = int(data["card_id"])
-        rating = int(data["rating"])
+        card_id = int(raw_card_id)
+        rating = int(raw_rating)
     except (TypeError, ValueError):
         return jsonify({"error": "Invalid parameters"}), 400
 
@@ -483,8 +550,29 @@ def review_card_api():
     if rating not in [1, 2, 3, 4]:
         return jsonify({"error": "Invalid rating"}), 400
 
+    has_duration = "duration" in data or "review_duration" in data
+    raw_duration = (
+        data["duration"] if "duration" in data else data.get("review_duration")
+    )
+    duration_ms: int | None = None
+    if has_duration and raw_duration is not None:
+        if isinstance(raw_duration, bool):
+            return jsonify({"error": "Invalid duration"}), 400
+        try:
+            duration_ms = int(raw_duration)
+        except (TypeError, ValueError):
+            return jsonify({"error": "Invalid duration"}), 400
+        if duration_ms < 0:
+            return jsonify({"error": "Invalid duration"}), 400
+        duration_ms = min(duration_ms, _MAX_REVIEW_DURATION_MS)
+
     try:
-        next_review = db.submit_card_review(card_id, rating, request_id.strip())
+        if duration_ms is not None:
+            next_review = db.submit_card_review(
+                card_id, rating, request_id.strip(), duration=duration_ms
+            )
+        else:
+            next_review = db.submit_card_review(card_id, rating, request_id.strip())
     except DailyNewLimitReached as error:
         return jsonify({"error": str(error)}), 409
     except ValueError as error:
@@ -494,6 +582,10 @@ def review_card_api():
         if "request_id" in msg:
             return jsonify({"error": msg}), 409
         return jsonify({"error": msg}), 400
+    except Exception:
+        logger.exception("處理複習請求時發生未預期錯誤 (card_id=%s)", card_id)
+        return jsonify({"error": "Internal server error"}), 500
+
     if not next_review:
         return jsonify({"error": "Card not found"}), 404
 
@@ -514,7 +606,7 @@ def settings():
                 if 0.7 <= val <= 0.99:
                     db.set_setting("desired_retention", str(val))
                     flash(
-                        f"設定已更新！FSRS 記憶程度（期望保留率）已設為 {int(val*100)}%",
+                        f"設定已更新！FSRS 記憶程度（期望保留率）已設為 {int(val * 100)}%",
                         "success",
                     )
                 else:
@@ -531,7 +623,9 @@ def settings():
     except (ValueError, TypeError):
         retention = 0.9
 
-    weights_val = db.get_setting("fsrs_weights", "預設 (尚未最佳化)")
+    weights_val = db.get_setting("fsrs_weights", "") or ""
+    if weights_val == "預設 (尚未最佳化)":
+        weights_val = ""
     try:
         daily_new_limit = max(0, int(db.get_setting("daily_new_limit", "0")))
     except (TypeError, ValueError):
@@ -557,20 +651,24 @@ def export_revlog():
 def update_weights():
     form = EmptyForm()
     if form.validate_on_submit():
-        weights = request.form.get("fsrs_weights", "")
-        try:
-            w_list = [float(x.strip()) for x in weights.split(",")]
-            if len(w_list) == 21:
-                db.validate_fsrs_weights(w_list)
-                db.set_setting("fsrs_weights", weights.strip())
-                flash("FSRS 參數已更新！", "success")
-            else:
-                flash(
-                    f"參數數量不正確 ({len(w_list)})。目前版本需要 21 個數值。",
-                    "danger",
-                )
-        except ValueError as e:
-            flash(f"參數無效：{str(e)}", "danger")
+        weights = (request.form.get("fsrs_weights") or "").strip()
+        if not weights or weights == "預設 (尚未最佳化)":
+            db.set_setting("fsrs_weights", "")
+            flash("已恢復為 FSRS 預設參數！", "success")
+        else:
+            try:
+                w_list = [float(x.strip()) for x in weights.split(",")]
+                if len(w_list) == 21:
+                    db.validate_fsrs_weights(w_list)
+                    db.set_setting("fsrs_weights", weights)
+                    flash("FSRS 參數已更新！", "success")
+                else:
+                    flash(
+                        f"參數數量不正確 ({len(w_list)})。目前版本需要 21 個數值。",
+                        "danger",
+                    )
+            except ValueError as e:
+                flash(f"參數無效：{str(e)}", "danger")
     else:
         flash("CSRF 驗證失敗", "danger")
     return redirect(url_for("settings"))
@@ -624,23 +722,33 @@ def clear_data():
 # Exam Routes
 
 
-@app.route("/exams")
-def exams_list():
+def _render_exams_page(
+    exam_form=None, import_form=None, active_exam_tab: str = "manual"
+):
     db.process_expired_exams()
     exams = db.get_all_exams()
 
-    folders = db.get_all_folders()
-    decks = db.get_all_decks()
-
-    form = ExamForm()
-    form.decks.choices = [(d["id"], d["name"]) for d in decks]
-    form.folders.choices = [(f["id"], f["name"]) for f in folders]
-
-    import_form = ExamImportForm()
+    if exam_form is None:
+        folders = db.get_all_folders()
+        decks = db.get_all_decks()
+        exam_form = ExamForm(formdata=None)
+        exam_form.decks.choices = [(d["id"], d["name"]) for d in decks]
+        exam_form.folders.choices = [(f["id"], f["name"]) for f in folders]
+    if import_form is None:
+        import_form = ExamImportForm(formdata=None)
 
     return render_template(
-        "exams.html", exams=exams, form=form, import_form=import_form
+        "exams.html",
+        exams=exams,
+        form=exam_form,
+        import_form=import_form,
+        active_exam_tab=active_exam_tab,
     )
+
+
+@app.route("/exams")
+def exams_list():
+    return _render_exams_page()
 
 
 @app.route("/exams/add", methods=["POST"])
@@ -665,16 +773,9 @@ def add_exam():
             except ValueError as e:
                 flash(f"建立失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"建立失敗: {error}", "danger")
+        _flash_form_errors(form, "建立失敗")
 
-    db.process_expired_exams()
-    exams = db.get_all_exams()
-    import_form = ExamImportForm()
-    return render_template(
-        "exams.html", exams=exams, form=form, import_form=import_form
-    )
+    return _render_exams_page(exam_form=form, active_exam_tab="manual")
 
 
 @app.route("/exams/import", methods=["POST"])
@@ -703,18 +804,9 @@ def import_exams():
         except ValueError as e:
             flash(f"匯入失敗: {str(e)}", "danger")
     else:
-        for _field, errors in form.errors.items():
-            for error in errors:
-                flash(f"匯入失敗: {error}", "danger")
+        _flash_form_errors(form, "匯入失敗")
 
-    db.process_expired_exams()
-    exams = db.get_all_exams()
-    folders = db.get_all_folders()
-    decks = db.get_all_decks()
-    exam_form = ExamForm()
-    exam_form.decks.choices = [(d["id"], d["name"]) for d in decks]
-    exam_form.folders.choices = [(f["id"], f["name"]) for f in folders]
-    return render_template("exams.html", exams=exams, form=exam_form, import_form=form)
+    return _render_exams_page(import_form=form, active_exam_tab="import")
 
 
 @app.route("/exams/delete/<int:exam_id>", methods=["POST"])

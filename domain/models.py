@@ -83,10 +83,7 @@ class CardScope(TypedDict, total=False):
     exam_id: int
 
 
-class ExamScope(TypedDict, total=False):
-    deck_id: int
-    folder_id: int
-    exam_id: int
+ExamScope = CardScope
 
 
 # ===== 回傳資料結構 =====

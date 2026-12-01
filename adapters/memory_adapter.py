@@ -24,7 +24,9 @@ class InMemoryAdapter:
         with self.conn:
             self.conn.executemany(sql, params_list)
 
-    def transaction(self, fn: Callable[[sqlite3.Connection], Any]) -> Any:
+    def transaction(
+        self, fn: Callable[[sqlite3.Connection], Any], *, immediate: bool = True
+    ) -> Any:
         with self.conn:
             return fn(self.conn)
 

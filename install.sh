@@ -115,7 +115,7 @@ After=network.target
 [Service]
 User=$USER_NAME
 Group=$USER_NAME
-WorkingDirectory="$PROJECT_DIR"
+WorkingDirectory=$PROJECT_DIR
 Environment="PATH=$PROJECT_DIR/$VENV_DIR/bin"
 Environment=FLASK_ENV=production
 ExecStart="$PROJECT_DIR/$VENV_DIR/bin/waitress-serve" --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app
@@ -125,7 +125,7 @@ TimeoutStopSec=15
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths="$PROJECT_DIR"
+ReadWritePaths=$PROJECT_DIR
 RestrictSUIDSGID=true
 LockPersonality=true
 MemoryMax=512M

@@ -346,7 +346,7 @@ class OpsConfigAndScriptsStaticTests(unittest.TestCase):
             "NoNewPrivileges=true",
             "PrivateTmp=true",
             "ProtectSystem=strict",
-            'ReadWritePaths="$PROJECT_DIR"',
+            "ReadWritePaths=$PROJECT_DIR",
             "RestrictSUIDSGID=true",
             "LockPersonality=true",
             "MemoryMax=512M",

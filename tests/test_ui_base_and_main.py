@@ -107,24 +107,23 @@ class DesignTokensAndBaseCssTests(unittest.TestCase):
             "--bg-inset: #1E2622",
             "--ink-primary: #EDF1EE",
             "--ink-secondary: #95A39B",
-            "--brand-accent: #3CA37A",
-            "--brand-accent-hover: #4BB88D",
-            "--brand-accent-tint: rgba(60, 163, 122, 0.14)",
-            "--mark-cinnabar: #E06C5A",
-            "--mark-cinnabar-tint: rgba(224, 108, 90, 0.15)",
+            "--brand-accent: #44B287",
+            "--brand-accent-hover: #53C296",
+            "--brand-accent-tint: rgba(68, 178, 135, 0.14)",
+            "--mark-cinnabar: #EA7E6D",
+            "--mark-cinnabar-tint: rgba(234, 126, 109, 0.15)",
             "--mark-ochre: #EAB308",
             "--mark-ochre-tint: rgba(234, 179, 8, 0.15)",
             "--mark-cerulean: #60A5FA",
             "--mark-cerulean-tint: rgba(96, 165, 250, 0.15)",
-            "--rule-hairline: #27312C",
+            "--rule-hairline: #596B62",
             "--font-serif:",
-            "'Newsreader'",
             "'Noto Serif TC'",
             "--font-sans:",
-            "'Plus Jakarta Sans'",
             "'Noto Sans TC'",
+            "system-ui",
             "--font-mono:",
-            "'JetBrains Mono'",
+            "ui-monospace",
             "prefers-reduced-motion: reduce",
         ]
         for token in expected_tokens:
@@ -249,21 +248,13 @@ class BaseTemplateChromeTests(unittest.TestCase):
         self.assertNotIn("css/style.css", html)
         self.assertNotIn("css/icons.css", html)
 
-        self.assertIn("fonts.googleapis.com", html)
-        self.assertIn('media="print" onload="this.media=\'all\'"', html)
-        self.assertIn("<noscript>", html)
-        for font in (
-            "Newsreader",
-            "Plus+Jakarta+Sans",
-            "JetBrains+Mono",
-            "Noto+Serif+TC",
-            "Noto+Sans+TC",
-        ):
-            self.assertIn(font, html)
-        self.assertIn("display=swap", html)
+        self.assertIn("js/theme-init.js?v=", html)
+        self.assertNotIn("fonts.googleapis.com", html)
+        self.assertNotIn("fonts.gstatic.com", html)
+        self.assertNotIn("onload=", html)
+        self.assertNotRegex(html, r"<script(?![^>]*\bsrc=)[^>]*>")
 
         self.assertIn('<meta name="csrf-token"', html)
-        self.assertIn("localStorage.getItem('dark-mode') === 'true'", html)
         self.assertIn('id="theme-toggle"', html)
         self.assertIn("icon-sun", html)
         self.assertIn("icon-moon", html)
@@ -320,6 +311,41 @@ class BaseTemplateChromeTests(unittest.TestCase):
         ]
         self.assertIn("<svg", flash_block)
         self.assertNotIn("fa-solid", flash_block)
+
+    def test_checkbox_lists_use_group_role_without_orphan_labels(self) -> None:
+        for name in (
+            "index.html",
+            "exams.html",
+            "edit_card.html",
+            "edit_deck.html",
+            "_card_modals.html",
+        ):
+            src = (TEMPLATES_DIR / name).read_text(encoding="utf-8")
+            self.assertNotRegex(
+                src,
+                r"<label>\s*[^<]+</label>\s*\r?\n\s*<div class=\"checkbox-list\">",
+                msg=f"{name} still has an orphan <label> before .checkbox-list",
+            )
+            self.assertIn('role="group" aria-labelledby=', src)
+
+    def test_mobile_rwd_and_touch_target_rules_present(self) -> None:
+        base_css = (STATIC_CSS_DIR / "base.css").read_text(encoding="utf-8")
+        study_css = (STATIC_CSS_DIR / "study.css").read_text(encoding="utf-8")
+        mgmt_css = (STATIC_CSS_DIR / "management.css").read_text(encoding="utf-8")
+
+        self.assertIn("max-height: 85dvh;", base_css)
+        self.assertIn("font-size: 1rem;", base_css)
+        self.assertIn(
+            ".theme-btn {\n        width: 44px;\n        height: 44px;\n    }",
+            base_css.replace("\r\n", "\n"),
+        )
+        self.assertIn(
+            ".btn-dict {\n        min-height: 44px;", study_css.replace("\r\n", "\n")
+        )
+        self.assertIn(
+            ".card-front-cell {\n        min-width: 0;\n        overflow-wrap: anywhere;\n    }",
+            mgmt_css.replace("\r\n", "\n"),
+        )
 
 
 if __name__ == "__main__":

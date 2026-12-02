@@ -624,6 +624,13 @@
 /* ==========================================================================
    Responsive Adjustments
    ========================================================================== */
+@media (max-width: 768px) {
+    .btn-dict {
+        min-height: 44px;
+        padding: 8px 14px;
+    }
+}
+
 @media (max-width: 576px) {
     .study-wrapper {
         gap: 14px;
@@ -636,7 +643,19 @@
     }
 
     .spell-input-group {
-        flex-direction: column;
+        flex-direction: row;
+        align-items: stretch;
+    }
+
+    .spell-text-field {
+        flex: 1;
+        min-width: 0;
+        font-size: 1rem;
+    }
+
+    #spell-submit-btn {
+        flex-shrink: 0;
+        min-height: 44px;
     }
 
     .rating-panel {

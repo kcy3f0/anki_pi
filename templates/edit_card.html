@@ -51,8 +51,8 @@
         </div>
 
         <div class="form-group">
-            <label>{{ form.decks.label.text }}</label>
-            <div class="checkbox-list">
+            <span class="form-group-label" id="edit-card-decks-label">{{ form.decks.label.text }}</span>
+            <div class="checkbox-list" role="group" aria-labelledby="edit-card-decks-label">
                 {% for value, label in form.decks.choices %}
                     <label class="checkbox-label">
                         <input type="checkbox" name="decks" value="{{ value }}" {% if value in (form.decks.data or []) %}checked{% endif %}> {{ label }}

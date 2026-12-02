@@ -21,11 +21,12 @@ let queueConfirmed = false;
 let lastFetchAt = 0;
 let activeFetchPromise = null;
 let lastRetryAction = null;
+let stickyError = false;
 let cardShownAt = null;
 let pendingReview = null;
 
 const csrfMeta = document.querySelector('meta[name="csrf-token"]');
-const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+let csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
 
 // DOM Elements
 const flipCard = document.getElementById('flip-card');
@@ -97,8 +98,9 @@ function escapeHtml(unsafe) {
         .replace(/'/g, '&#039;');
 }
 
-function showErrorBanner(message, retryFn = null) {
+function showErrorBanner(message, retryFn = null, options = {}) {
     lastRetryAction = typeof retryFn === 'function' ? retryFn : null;
+    stickyError = Boolean(options.sticky || lastRetryAction);
     if (!errorBanner) return;
     if (errorBannerText) {
         errorBannerText.textContent = message;
@@ -111,6 +113,7 @@ function showErrorBanner(message, retryFn = null) {
 
 function hideErrorBanner() {
     lastRetryAction = null;
+    stickyError = false;
     if (!errorBanner) return;
     errorBanner.classList.add('hidden');
 }
@@ -167,7 +170,9 @@ function fetchCards(isBackground = false) {
             lastFetchAt = Date.now();
             queueConfirmed = true;
             nextDueAt = data.next_due_at || null;
-            hideErrorBanner();
+            if (!isBackground || (!lastRetryAction && !stickyError)) {
+                hideErrorBanner();
+            }
             mergeCardsIntoActiveQueue(data.due_cards || [], data.new_cards || [], isBackground);
             if (isSessionFinishedForToday()) {
                 stopAutoPolling();
@@ -205,6 +210,25 @@ function fetchCards(isBackground = false) {
 }
 
 function mergeCardsIntoActiveQueue(fetchedDue, fetchedNew, isBackground) {
+    const serverMap = new Map();
+    for (const card of fetchedDue) {
+        serverMap.set(card.id, card);
+    }
+    for (const card of fetchedNew) {
+        serverMap.set(card.id, card);
+    }
+
+    activeQueue = activeQueue
+        .filter((card) => serverMap.has(card.id))
+        .map((card) => {
+            const latest = serverMap.get(card.id);
+            card.front = latest.front;
+            card.back = latest.back;
+            card.card_type = latest.card_type;
+            card.reps = latest.reps;
+            return card;
+        });
+
     const existingIds = new Set(activeQueue.map((c) => c.id));
     if (currentCard) {
         existingIds.add(currentCard.id);
@@ -228,28 +252,23 @@ function mergeCardsIntoActiveQueue(fetchedDue, fetchedNew, isBackground) {
         return;
     }
 
-    if (incomingDue.length > 0 || incomingNew.length > 0) {
-        const currentDueCards = activeQueue.filter((c) => c.reps > 0);
-        const currentNewCards = activeQueue.filter((c) => c.reps === 0);
+    const currentDueCards = activeQueue.filter((c) => c.reps > 0);
+    const currentNewCards = activeQueue.filter((c) => c.reps === 0);
 
-        activeQueue = [
-            ...currentDueCards,
-            ...incomingDue,
-            ...currentNewCards,
-            ...incomingNew,
-        ];
+    activeQueue = [
+        ...currentDueCards,
+        ...incomingDue,
+        ...currentNewCards,
+        ...incomingNew,
+    ];
 
-        updateProgressUI();
+    updateProgressUI();
 
-        if (!completeScreen.classList.contains('hidden') && activeQueue.length > 0) {
-            hideCompleteScreen();
-            showNextCard();
-        }
-    } else {
-        updateProgressUI();
-        if (activeQueue.length === 0 && !currentCard) {
-            renderEmptyOrWaitingState();
-        }
+    if (!completeScreen.classList.contains('hidden') && activeQueue.length > 0) {
+        hideCompleteScreen();
+        showNextCard();
+    } else if (activeQueue.length === 0 && !currentCard) {
+        renderEmptyOrWaitingState();
     }
 }
 
@@ -508,7 +527,33 @@ function handleSpellingSubmit() {
     }
 }
 
-function submitReview(rating) {
+function isCsrfError(err) {
+    if (!err || err.status !== 400) return false;
+    return String(err.message || '').toLowerCase().includes('csrf');
+}
+
+async function refreshCsrfToken() {
+    const timeout = createFetchTimeout();
+    try {
+        const fetchOptions = timeout.signal ? { signal: timeout.signal } : undefined;
+        const res = await fetch('/study/api/csrf-token', fetchOptions);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.csrf_token) {
+            return false;
+        }
+        csrfToken = data.csrf_token;
+        if (csrfMeta && typeof csrfMeta.setAttribute === 'function') {
+            csrfMeta.setAttribute('content', csrfToken);
+        }
+        return true;
+    } catch (_err) {
+        return false;
+    } finally {
+        timeout.clear();
+    }
+}
+
+function submitReview(rating, hasRetriedCsrf = false) {
     if (reviewSubmitting || !currentCard || ratingPanel.classList.contains('hidden')) return;
     reviewSubmitting = true;
     queueVersion++;
@@ -563,6 +608,7 @@ function submitReview(rating) {
             return data;
         })
         .then((data) => {
+            timeout.clear();
             if (data.error) {
                 throw new Error(data.error);
             }
@@ -578,10 +624,46 @@ function submitReview(rating) {
             updateProgressUI();
             showNextCard();
         })
-        .catch((err) => {
+        .catch(async (err) => {
             console.error(err);
+            timeout.clear();
+
+            if (!hasRetriedCsrf && isCsrfError(err)) {
+                const refreshed = await refreshCsrfToken();
+                if (refreshed) {
+                    reviewSubmitting = false;
+                    submitReview(rating, true);
+                    return;
+                }
+                reviewSubmitting = false;
+                setRatingButtonsSubmitting(false);
+                showErrorBanner('安全權杖（CSRF）已過期且自動更新失敗，請重新整理頁面後再試。', null, { sticky: true });
+                return;
+            }
+
             reviewSubmitting = false;
             setRatingButtonsSubmitting(false);
+
+            if (isCsrfError(err)) {
+                showErrorBanner('安全權杖（CSRF）已過期且自動更新失敗，請重新整理頁面後再試。', null, { sticky: true });
+                return;
+            }
+
+            if (err.status === 404) {
+                pendingReview = null;
+                activeQueue = activeQueue.filter((card) => card.id !== reviewedCardId);
+                const hadRemaining = activeQueue.length > 0;
+                currentCard = null;
+                queueConfirmed = false;
+                queueVersion++;
+                showErrorBanner(err.message || '此卡片已被刪除，已從本次學習佇列移除。', null, { sticky: true });
+                updateProgressUI();
+                showNextCard();
+                if (hadRemaining || pendingFetch) {
+                    fetchCards(true);
+                }
+                return;
+            }
 
             if (err.status === 409) {
                 pendingReview = null;
@@ -589,7 +671,7 @@ function submitReview(rating) {
                 const hadDueCards = activeQueue.length > 0;
                 currentCard = null;
                 queueConfirmed = false;
-                showErrorBanner(err.message || '已達每日新卡上限，正在同步剩餘待複習卡片…');
+                showErrorBanner(err.message || '已達每日新卡上限，正在同步剩餘待複習卡片…', null, { sticky: true });
                 showNextCard();
                 if (hadDueCards || pendingFetch) {
                     fetchCards(true);
@@ -604,9 +686,6 @@ function submitReview(rating) {
             if (pendingFetch) {
                 fetchCards(true);
             }
-        })
-        .finally(() => {
-            timeout.clear();
         });
 }
 

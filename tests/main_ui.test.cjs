@@ -537,3 +537,45 @@ test('POST form submit guard prevents double submission and pageshow resets conf
     assert.equal(submitBtn.disabled, false);
     assert.equal(submitBtn.classList.contains('is-submitting'), false);
 });
+
+test('modal Tab trap pulls focus back into activeModal when activeElement is outside', () => {
+    const dom = setupMainDom();
+    const opener = makeElement('button', {
+        id: 'opener',
+        attrs: {'data-modal-open': 'custom-modal'},
+        _onFocus: dom.setActive,
+        _matches: sel => sel === '[data-modal-open]',
+    });
+    const outsideBtn = makeElement('button', {id: 'outside-btn', _onFocus: dom.setActive});
+    dom.customModal.contains = el => el === dom.customInput || el === dom.customCloseBtn;
+
+    dom.setActive(opener);
+    dom.document.dispatch('click', {target: opener});
+    assert.equal(dom.customModal.classList.contains('show'), true);
+
+    // Simulate focus escaping outside the modal
+    dom.setActive(outsideBtn);
+    const tabEv = dom.document.dispatch('keydown', {key: 'Tab', shiftKey: false});
+    assert.equal(tabEv.defaultPrevented, true);
+    assert.equal(dom.document.activeElement, dom.customInput);
+
+    dom.setActive(outsideBtn);
+    const shiftTabEv = dom.document.dispatch('keydown', {key: 'Tab', shiftKey: true});
+    assert.equal(shiftTabEv.defaultPrevented, true);
+    assert.equal(dom.document.activeElement, dom.customCloseBtn);
+});
+
+test('flash-danger error notifications do not auto-dismiss after 5 seconds', () => {
+    const dangerFlash = makeElement('div', {
+        classes: ['flash-message', 'flash-danger'],
+        parentElement: {},
+    });
+    const dom = setupMainDom({
+        extraQuerySelectorAll: sel => {
+            if (sel === '.flash-message') return [dangerFlash];
+            return undefined;
+        },
+    });
+    assert.equal(dom.timeouts.length, 0);
+    assert.equal(dangerFlash.parentElement !== null, true);
+});

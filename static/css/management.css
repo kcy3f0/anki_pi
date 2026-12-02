@@ -606,6 +606,11 @@
         text-align: left;
     }
 
+    .card-front-cell {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
     .deck-badge-list {
         justify-content: flex-end;
     }

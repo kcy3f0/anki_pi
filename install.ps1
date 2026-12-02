@@ -20,14 +20,14 @@ Write-Host "Checking Python installation..." -ForegroundColor Yellow
 $pythonCheck = Get-Command python -ErrorAction SilentlyContinue
 if (-not $pythonCheck) {
     Write-Error "Python executable not found. Please install Python and make sure to check 'Add Python to PATH'."
-    Exit
+    Exit 1
 }
 $pyVersion = python --version
 Write-Host "Detected Python: $pyVersion" -ForegroundColor Green
 python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)"
 if ($LASTEXITCODE -ne 0) {
     Write-Error "Python 3.11 or higher is required (detected: $pyVersion)."
-    Exit
+    Exit 1
 }
 
 $venvPath = if (Test-Path "venv") { "venv" } elseif (Test-Path ".venv") { ".venv" } else { "venv" }
@@ -39,7 +39,7 @@ if (-not (Test-Path $venvPath)) {
         Write-Host "Virtual environment created successfully." -ForegroundColor Green
     } else {
         Write-Error "Failed to create virtual environment!"
-        Exit
+        Exit 1
     }
 } else {
     Write-Host "Virtual environment already exists." -ForegroundColor Green
@@ -54,7 +54,7 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host "Requirements installed successfully!" -ForegroundColor Green
 } else {
     Write-Error "Failed to install packages."
-    Exit
+    Exit 1
 }
 
 # 4. Generate .env Configuration
@@ -74,10 +74,15 @@ if (-not (Test-Path ".env")) {
         Write-Host ""
         Write-Host "Do you want to configure Discord Webhook Notification?" -ForegroundColor Cyan
         Write-Host "If yes, paste the Discord Webhook URL below. Otherwise, press Enter to skip."
-        $discordWebhook = Read-Host "Discord Webhook URL (Optional)"
+        $discordWebhook = (Read-Host "Discord Webhook URL (Optional)").Trim()
+        if ($discordWebhook -and ($discordWebhook -notmatch '^https?://\S+$')) {
+            Write-Error "Invalid DISCORD_WEBHOOK_URL: must start with http:// or https:// without whitespace."
+            Exit 1
+        }
     }
 
     $envContent = @"
+FLASK_ENV=production
 SECRET_KEY=$secretKey
 DATABASE_PATH=flashcards.db
 DISCORD_WEBHOOK_URL=$discordWebhook
@@ -98,8 +103,8 @@ try {
     $WshShell = New-Object -ComObject WScript.Shell
     $Shortcut = $WshShell.CreateShortcut($shortcutPath)
     $Shortcut.TargetPath = "cmd.exe"
-    # Safely construct cmd.exe arguments with single quotes
-    $Shortcut.Arguments = '/c cd /d "' + $PSScriptRoot + '" && .\' + $venvPath + '\Scripts\python.exe app.py'
+    # Safely construct cmd.exe arguments to launch Waitress WSGI server
+    $Shortcut.Arguments = '/c cd /d "' + $PSScriptRoot + '" && .\' + $venvPath + '\Scripts\waitress-serve.exe --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app'
     $Shortcut.WorkingDirectory = $PSScriptRoot
     $Shortcut.Description = "Start Anki Pi Server"
     $Shortcut.Save()

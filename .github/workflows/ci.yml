@@ -41,6 +41,27 @@ jobs:
       - name: Shell syntax check (bash -n)
         run: bash -n install.sh update.sh restore.sh
 
+      - name: CLI smoke test (sqlite_backup & sqlite_restore)
+        run: |
+          python - <<'PY'
+          import subprocess, sys, tempfile
+          from pathlib import Path
+          from adapters.sqlite_adapter import SqliteAdapter
+
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              db = root / "live.db"
+              bak = root / "bak.db"
+              safety = root / "safety.db"
+              adapter = SqliteAdapter(str(db))
+              adapter.execute("INSERT INTO settings (key, value) VALUES ('ci', 'ok')")
+              adapter.close()
+              SqliteAdapter.clear_connections()
+
+              subprocess.run([sys.executable, "scripts/sqlite_backup.py", str(db), str(bak)], check=True)
+              subprocess.run([sys.executable, "scripts/sqlite_restore.py", str(bak), str(db), str(safety)], check=True)
+          PY
+
       - name: Run Python test suite (pytest)
         run: pytest -v
 

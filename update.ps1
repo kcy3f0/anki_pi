@@ -26,15 +26,16 @@ if (Test-Path $databasePath) {
     }
 
     $timestamp = Get-Date -Format "yyyyMMdd_HHmmss"
+    $uid = [Guid]::NewGuid().ToString('N').Substring(0, 8)
     $commitHash = ""
     if ((Test-Path ".git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
         $commitHash = (& git rev-parse --short HEAD 2>$null | Select-Object -First 1)
         if ($LASTEXITCODE -ne 0) { $commitHash = "" }
     }
     if ($commitHash) {
-        $backupFile = "backups\flashcards_${timestamp}_${commitHash}_update.db"
+        $backupFile = "backups\flashcards_${timestamp}_${commitHash}_${uid}_update.db"
     } else {
-        $backupFile = "backups\flashcards_${timestamp}_update.db"
+        $backupFile = "backups\flashcards_${timestamp}_${uid}_update.db"
     }
 
     if (-not $python) { throw "找不到 Python 虛擬環境，無法安全備份 SQLite。" }
@@ -52,8 +53,18 @@ if (Test-Path $databasePath) {
     Write-Host "未偵測到 flashcards.db，跳過備份。" -ForegroundColor Yellow
 }
 
+if (Test-Path "backups") {
+    Get-ChildItem "backups\flashcards_before_restore_*.db" -File -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip $maxBackups |
+        Remove-Item -Force
+}
+
 # 2. Pull latest code (If git repository)
-if (Test-Path ".git") {
+$oldHead = ""
+if ((Test-Path ".git") -and (Get-Command git -ErrorAction SilentlyContinue)) {
+    $oldHead = (& git rev-parse HEAD 2>$null | Select-Object -First 1)
+    if ($LASTEXITCODE -ne 0) { $oldHead = "" }
     Write-Host "偵測到 Git 儲存庫，嘗試拉取最新程式碼..." -ForegroundColor Yellow
     git pull
     if ($LASTEXITCODE -ne 0) { throw "Git 更新失敗，已停止更新。" }
@@ -63,7 +74,14 @@ if (Test-Path ".git") {
 if ($venvPath) {
     Write-Host "正在更新 Python 依賴套件..." -ForegroundColor Yellow
     & $python -m pip install -r requirements.txt
-    if ($LASTEXITCODE -ne 0) { throw "套件更新失敗。" }
+    if ($LASTEXITCODE -ne 0) {
+        if ($oldHead) {
+            Write-Warning "套件更新失敗，正在將程式碼回滾至 $oldHead..."
+            git reset --hard $oldHead | Out-Null
+            & $python -m pip install -r requirements.txt | Out-Null
+        }
+        throw "套件更新失敗。"
+    }
     Write-Host "套件更新完成。" -ForegroundColor Green
 } else {
     Write-Warning "未偵測到 venv 虛擬環境，請先執行 .\install.ps1"

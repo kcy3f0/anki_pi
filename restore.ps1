@@ -1,4 +1,4 @@
-# Windows Restore Script for Anki Pi
+﻿# Windows Restore Script for Anki Pi
 # Run this script with PowerShell.
 
 $ErrorActionPreference = 'Stop'
@@ -55,6 +55,26 @@ Write-Host "⚠️ 注意：這將會覆蓋您目前的 $databasePath！" -Foreg
 $confirm = Read-Host "確認還原請輸入 'y'，輸入其他字元取消"
 
 if ($confirm.ToLower() -eq 'y') {
+    $runningProcs = Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe' OR Name='waitress-serve.exe'" -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.CommandLine -and (
+                $_.CommandLine -match 'waitress-serve' -or
+                $_.CommandLine -match '\bapp\.py\b' -or
+                $_.CommandLine -like "*$PSScriptRoot*"
+            )
+        }
+    if ($runningProcs) {
+        Write-Warning "偵測到可能正在存取 Anki Pi 的 Python/Waitress 程序："
+        $runningProcs | ForEach-Object { Write-Host "  PID $($_.ProcessId): $($_.Name) - $($_.CommandLine)" -ForegroundColor Yellow }
+        $stopConfirm = Read-Host "是否先停止上述程序再繼續還原？(y=停止並繼續 / n=仍嘗試線上還原 / 其他=取消)"
+        if ($stopConfirm.ToLower() -eq 'y') {
+            $runningProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Start-Sleep -Milliseconds 500
+        } elseif ($stopConfirm.ToLower() -ne 'n') {
+            Write-Host "操作已取消。" -ForegroundColor Yellow
+            Exit 0
+        }
+    }
     $backupTemp = "backups\flashcards_before_restore_$([Guid]::NewGuid().ToString('N')).db"
     & $python "scripts\sqlite_restore.py" $targetBackup.FullName $databasePath $backupTemp
     if ($LASTEXITCODE -ne 0) { throw "還原失敗；請關閉使用資料庫的程式後重試。" }

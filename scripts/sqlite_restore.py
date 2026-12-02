@@ -52,11 +52,21 @@ def restore_database(
             }
             if not {"cards", "decks", "folders", "settings"}.issubset(tables):
                 raise ValueError("Selected file is not an Anki Pi database")
+        created_safety = False
         if destination.exists():
             backup_database(destination, safety_backup, timeout)
+            created_safety = True
         # SQLite owns the write transaction and WAL lifecycle. A busy writer
         # causes a bounded failure; no manual WAL removal or file overwrite.
-        backup_database(validated, destination, timeout)
+        try:
+            backup_database(validated, destination, timeout, atomic_replace=False)
+        except Exception:
+            if created_safety and safety_backup.exists():
+                try:
+                    safety_backup.unlink()
+                except OSError:
+                    pass
+            raise
 
 
 def main(argv: list[str] | None = None) -> None:

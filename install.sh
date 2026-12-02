@@ -63,18 +63,42 @@ else
     # 生成隨機 SECRET_KEY
     DEFAULT_SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_hex(16))')
 
-    read -p "請輸入 SECRET_KEY (預設隨機產生): " INPUT_SECRET_KEY
+    read -r -p "請輸入 SECRET_KEY (預設隨機產生): " INPUT_SECRET_KEY
     SECRET_KEY=${INPUT_SECRET_KEY:-$DEFAULT_SECRET_KEY}
 
-    read -p "請輸入 DISCORD_WEBHOOK_URL (預設留空): " DISCORD_WEBHOOK_URL
+    read -r -p "請輸入 DISCORD_WEBHOOK_URL (預設留空): " DISCORD_WEBHOOK_URL
 
-    # 寫入 .env
-    cat > .env <<EOF
-FLASK_ENV=production
-DATABASE_PATH=flashcards.db
-SECRET_KEY="${SECRET_KEY}"
-DISCORD_WEBHOOK_URL="${DISCORD_WEBHOOK_URL}"
-EOF
+    # 驗證並安全寫入 .env（避免換行、控制字元或未轉義引號注入）
+    ANKI_SECRET_KEY="$SECRET_KEY" ANKI_DISCORD_URL="$DISCORD_WEBHOOK_URL" "./$VENV_DIR/bin/python" - <<'PY'
+import os
+import sys
+
+secret = os.environ.get("ANKI_SECRET_KEY", "")
+webhook = os.environ.get("ANKI_DISCORD_URL", "").strip()
+
+for name, val in (("SECRET_KEY", secret), ("DISCORD_WEBHOOK_URL", webhook)):
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in val):
+        print(f"錯誤: {name} 包含無效的控制字元或換行符號。", file=sys.stderr)
+        raise SystemExit(1)
+
+if not secret.strip():
+    print("錯誤: SECRET_KEY 不可為空。", file=sys.stderr)
+    raise SystemExit(1)
+
+if webhook and not (webhook.startswith("https://") or webhook.startswith("http://")):
+    print("錯誤: DISCORD_WEBHOOK_URL 必須以 http:// 或 https:// 開頭。", file=sys.stderr)
+    raise SystemExit(1)
+
+def quote_env(value: str) -> str:
+    escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`")
+    return f'"{escaped}"'
+
+with open(".env", "w", encoding="utf-8") as fh:
+    fh.write("FLASK_ENV=production\n")
+    fh.write("DATABASE_PATH=flashcards.db\n")
+    fh.write(f"SECRET_KEY={quote_env(secret)}\n")
+    fh.write(f"DISCORD_WEBHOOK_URL={quote_env(webhook)}\n")
+PY
     echo -e "${GREEN}.env 檔案已建立。${NC}"
 fi
 chmod 600 .env
@@ -91,13 +115,20 @@ After=network.target
 [Service]
 User=$USER_NAME
 Group=$USER_NAME
-WorkingDirectory=$PROJECT_DIR
+WorkingDirectory="$PROJECT_DIR"
 Environment="PATH=$PROJECT_DIR/$VENV_DIR/bin"
 Environment=FLASK_ENV=production
-ExecStart=$PROJECT_DIR/$VENV_DIR/bin/waitress-serve --host=0.0.0.0 --port=10000 --threads=4 app:app
+ExecStart="$PROJECT_DIR/$VENV_DIR/bin/waitress-serve" --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app
 Restart=always
 RestartSec=5
 TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths="$PROJECT_DIR"
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target

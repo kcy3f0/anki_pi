@@ -36,6 +36,25 @@ DB_FILE=$("$PYTHON_BIN" scripts/database_path.py)
 BACKUP_DIR="backups"
 MAX_BACKUPS=5
 
+rotate_backups() {
+    local pattern="$1"
+    local exclude_pattern="${2:-}"
+    local keep="$3"
+    local -a sorted_files=()
+    while IFS= read -r -d '' line; do
+        local path="${line#* }"
+        if [ -n "$exclude_pattern" ] && [[ "$(basename -- "$path")" == $exclude_pattern ]]; then
+            continue
+        fi
+        sorted_files+=("$path")
+    done < <(find "$BACKUP_DIR" -maxdepth 1 -type f -name "$pattern" -printf '%T@ %p\0' 2>/dev/null | sort -z -rn)
+    if [ "${#sorted_files[@]}" -gt "$keep" ]; then
+        for old_backup in "${sorted_files[@]:$keep}"; do
+            [ -n "$old_backup" ] && rm -f -- "$old_backup"
+        done
+    fi
+}
+
 if [ -f "$DB_FILE" ]; then
     mkdir -p "$BACKUP_DIR"
     TIMESTAMP=$(date +"%Y%m%d_%H%M%S")
@@ -44,23 +63,23 @@ if [ -f "$DB_FILE" ]; then
         COMMIT_HASH=$(git rev-parse --short HEAD 2>/dev/null || true)
     fi
     if [ -n "$COMMIT_HASH" ]; then
-        BACKUP_FILE="$BACKUP_DIR/flashcards_${TIMESTAMP}_${COMMIT_HASH}_update.db"
+        BACKUP_FILE="$BACKUP_DIR/flashcards_${TIMESTAMP}_${COMMIT_HASH}_$$_update.db"
     else
-        BACKUP_FILE="$BACKUP_DIR/flashcards_${TIMESTAMP}_update.db"
+        BACKUP_FILE="$BACKUP_DIR/flashcards_${TIMESTAMP}_$$_update.db"
     fi
 
     "$PYTHON_BIN" scripts/sqlite_backup.py "$DB_FILE" "$BACKUP_FILE"
     echo -e "${GREEN}資料庫已備份並通過完整性檢查: $BACKUP_FILE${NC}"
 
     # 輪替備份 (保留最新的 5 份，排除還原前安全備份 flashcards_before_restore_*)
-    ls -t "$BACKUP_DIR"/flashcards_*.db 2>/dev/null \
-        | grep -v '/flashcards_before_restore_' \
-        | tail -n +$((MAX_BACKUPS + 1)) \
-        | while IFS= read -r old_backup; do
-            [ -n "$old_backup" ] && rm -f -- "$old_backup"
-        done || true
+    rotate_backups "flashcards_*.db" "flashcards_before_restore_*" "$MAX_BACKUPS"
 else
     echo -e "${YELLOW}警告: 找不到 $DB_FILE，跳過備份。${NC}"
+fi
+
+# 獨立輪替還原前安全備份 flashcards_before_restore_*.db (保留最新 5 份)
+if [ -d "$BACKUP_DIR" ]; then
+    rotate_backups "flashcards_before_restore_*.db" "" "$MAX_BACKUPS"
 fi
 
 # 偵測 Systemd 服務並於更新前停止運行中的服務
@@ -88,8 +107,36 @@ restart_on_abort() {
 }
 trap restart_on_abort EXIT
 
+rollback_code() {
+    if [ -n "${OLD_HEAD:-}" ] && [ -d .git ] && command -v git >/dev/null 2>&1; then
+        echo -e "${YELLOW}[ROLLBACK] 正在將程式碼退回更新前版本 ($OLD_HEAD)...${NC}"
+        git reset --hard "$OLD_HEAD" || true
+        "$VENV_DIR/bin/pip" install -r requirements.txt || true
+    fi
+}
+
+check_health() {
+    "$PYTHON_BIN" -c '
+import time
+import urllib.request
+
+deadline = time.monotonic() + 30.0
+while time.monotonic() < deadline:
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:10000/health", timeout=2.0) as resp:
+            if resp.status == 200:
+                raise SystemExit(0)
+    except Exception:
+        pass
+    time.sleep(1.0)
+raise SystemExit(1)
+'
+}
+
 # 1. 更新程式碼
+OLD_HEAD=""
 if [ -d .git ] && command -v git >/dev/null 2>&1; then
+    OLD_HEAD=$(git rev-parse HEAD 2>/dev/null || true)
     echo -e "${YELLOW}[INFO] 正在從 Git 下載最新程式碼...${NC}"
     if ! git pull; then
         echo -e "${RED}錯誤: Git 更新失敗，可能存在檔案衝突。${NC}"
@@ -104,8 +151,11 @@ fi
 # 2. 更新 Python 依賴
 if [ -n "${VENV_DIR:-}" ]; then
     echo -e "${YELLOW}[INFO] 正在更新 Python 依賴...${NC}"
-    "$VENV_DIR/bin/pip" install --upgrade pip
-    "$VENV_DIR/bin/pip" install -r requirements.txt
+    if ! "$VENV_DIR/bin/pip" install -r requirements.txt; then
+        echo -e "${RED}錯誤: Python 依賴更新失敗，正在回滾程式碼...${NC}"
+        rollback_code
+        exit 1
+    fi
 else
     echo -e "${RED}錯誤: 找不到虛擬環境 (venv)。請確認安裝是否完整。${NC}"
     exit 1
@@ -124,13 +174,20 @@ After=network.target
 [Service]
 User=$USER_NAME
 Group=$USER_NAME
-WorkingDirectory=$PROJECT_DIR
+WorkingDirectory="$PROJECT_DIR"
 Environment="PATH=$PROJECT_DIR/$VENV_DIR/bin"
 Environment=FLASK_ENV=production
-ExecStart=$PROJECT_DIR/$VENV_DIR/bin/waitress-serve --host=0.0.0.0 --port=10000 --threads=4 app:app
+ExecStart="$PROJECT_DIR/$VENV_DIR/bin/waitress-serve" --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app
 Restart=always
 RestartSec=5
 TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths="$PROJECT_DIR"
+RestrictSUIDSGID=true
+LockPersonality=true
+MemoryMax=512M
 
 [Install]
 WantedBy=multi-user.target
@@ -139,8 +196,15 @@ EOF
     sudo systemctl daemon-reload
     echo -e "${YELLOW}[INFO] 重新啟動 anki_pi 服務...${NC}"
     sudo systemctl restart anki_pi
+    echo -e "${YELLOW}[INFO] 等待服務健康檢查 (GET /health)...${NC}"
+    if ! check_health; then
+        echo -e "${RED}錯誤: 服務重啟後健康檢查未通過，正在自動回滾至 $OLD_HEAD...${NC}"
+        rollback_code
+        sudo systemctl restart anki_pi || true
+        exit 1
+    fi
     SERVICE_WAS_ACTIVE=0
-    echo -e "${GREEN}服務已重新設定並啟動。${NC}"
+    echo -e "${GREEN}服務已重新設定並啟動（健康檢查通過）。${NC}"
 else
     echo -e "${YELLOW}警告: 找不到 anki_pi 服務，跳過服務更新與重啟。${NC}"
     echo -e "如果您是在本機開發環境執行，這是正常的。"

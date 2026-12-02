@@ -96,7 +96,7 @@ echo -e "${GREEN}資料庫已成功還原！${NC}"
 # 避免將 flashcards_before_restore_YYYYMMDD_HHMMSS_<pid>.db 的時間戳誤判為 commit hash
 BASENAME=$(basename "$SELECTED_FILE")
 COMMIT_HASH=""
-if [[ "$BASENAME" =~ ^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_update)?\.db$ ]]; then
+if [[ "$BASENAME" =~ ^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_[a-zA-Z0-9]+)?(_update)?\.db$ ]]; then
     COMMIT_HASH="${BASH_REMATCH[1]}"
 fi
 

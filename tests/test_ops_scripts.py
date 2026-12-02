@@ -46,6 +46,49 @@ class SqliteBackupTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sqlite_backup.backup_database(self.db_path, dir_dest)
 
+        empty_src = self.root / "empty.db"
+        empty_src.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "empty"):
+            sqlite_backup.backup_database(empty_src, dest)
+
+        non_sqlite = self.root / "not_sqlite.db"
+        non_sqlite.write_text("hello world", encoding="utf-8")
+        with self.assertRaises(sqlite3.DatabaseError):
+            sqlite_backup.backup_database(non_sqlite, dest)
+
+    def test_backup_atomic_write_preserves_existing_destination_on_failure(
+        self,
+    ) -> None:
+        dest = self.root / "existing.db"
+        sqlite_backup.backup_database(self.db_path, dest)
+
+        corrupt_src = self.root / "corrupt_src.db"
+        with contextlib.closing(sqlite3.connect(corrupt_src)) as conn:
+            conn.execute("CREATE TABLE big (id INTEGER PRIMARY KEY, payload TEXT)")
+            conn.executemany(
+                "INSERT INTO big (payload) VALUES (?)",
+                [("x" * 500,) for _ in range(50)],
+            )
+            conn.commit()
+        raw = bytearray(corrupt_src.read_bytes())
+        # Corrupt page 2+ while preserving the SQLite header on page 1.
+        for idx in range(4096, len(raw)):
+            raw[idx] = 0xFF
+        corrupt_src.write_bytes(bytes(raw))
+
+        with self.assertRaises((sqlite3.DatabaseError, RuntimeError)):
+            sqlite_backup.backup_database(corrupt_src, dest)
+
+        with contextlib.closing(sqlite3.connect(dest)) as check_conn:
+            self.assertEqual(
+                check_conn.execute("PRAGMA integrity_check").fetchone()[0], "ok"
+            )
+            rows = check_conn.execute(
+                "SELECT key, value FROM settings ORDER BY key"
+            ).fetchall()
+            self.assertEqual(rows, [("k", "v")])
+        self.assertEqual(list(self.root.glob("*.tmp")), [])
+
     def test_backup_progress_timeout_removes_new_destination(self) -> None:
         dest = self.root / "timed_out.db"
         real_connect = sqlite3.connect
@@ -226,6 +269,22 @@ class SqliteRestoreTests(unittest.TestCase):
         self.assertEqual(ctx.exception.code, 1)
         self.assertIn("Restore failed:", stderr.getvalue())
 
+    def test_restore_cleans_orphan_safety_backup_when_destination_locked(self) -> None:
+        src = self.root / "src.db"
+        sqlite_backup.backup_database(self.db_path, src)
+        safety = self.root / "orphan_safety.db"
+
+        locker = sqlite3.connect(self.db_path)
+        try:
+            locker.execute("BEGIN IMMEDIATE")
+            with self.assertRaises((TimeoutError, sqlite3.OperationalError)):
+                sqlite_restore.restore_database(src, self.db_path, safety, timeout=0.2)
+            locker.rollback()
+        finally:
+            locker.close()
+
+        self.assertFalse(safety.exists())
+
 
 class DatabasePathAndNotifierTests(unittest.TestCase):
     def test_resolve_database_path_ignores_blank_env(self) -> None:
@@ -277,18 +336,31 @@ class OpsConfigAndScriptsStaticTests(unittest.TestCase):
         self.assertIn("DATABASE_PATH=flashcards.db", content)
         self.assertIn("chmod 600 .env", content)
         self.assertIn(
-            "waitress-serve --host=0.0.0.0 --port=10000 --threads=4 app:app",
+            'waitress-serve" --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app',
             content,
         )
         self.assertIn("Environment=FLASK_ENV=production", content)
         self.assertIn("RestartSec=5", content)
         self.assertIn("TimeoutStopSec=15", content)
+        for directive in (
+            "NoNewPrivileges=true",
+            "PrivateTmp=true",
+            "ProtectSystem=strict",
+            'ReadWritePaths="$PROJECT_DIR"',
+            "RestrictSUIDSGID=true",
+            "LockPersonality=true",
+            "MemoryMax=512M",
+        ):
+            self.assertIn(directive, content)
 
     def test_install_ps1_writes_env_without_utf8_bom(self) -> None:
         content = (ROOT / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("UTF8Encoding($false)", content)
         self.assertIn("WriteAllText", content)
         self.assertNotIn('Out-File -FilePath ".env" -Encoding utf8', content)
+        self.assertIn("FLASK_ENV=production", content)
+        self.assertIn("waitress-serve.exe", content)
+        self.assertIn("Exit 1", content)
 
     def test_update_sh_hardening_and_systemd_lifecycle(self) -> None:
         content = (ROOT / "update.sh").read_text(encoding="utf-8")
@@ -297,35 +369,57 @@ class OpsConfigAndScriptsStaticTests(unittest.TestCase):
         self.assertIn("systemctl cat anki_pi.service", content)
         self.assertIn("systemctl list-unit-files anki_pi.service", content)
         self.assertNotIn("systemctl list-units --full -all", content)
+        self.assertNotIn("pip install --upgrade pip", content)
+        self.assertNotIn("ls -t", content)
+        self.assertIn("OLD_HEAD", content)
+        self.assertIn("rollback_code", content)
+        self.assertIn("http://127.0.0.1:10000/health", content)
         self.assertIn("sudo systemctl stop anki_pi", content)
         self.assertIn(
-            "waitress-serve --host=0.0.0.0 --port=10000 --threads=4 app:app",
+            'waitress-serve" --host=0.0.0.0 --port=10000 --threads=4 --ident="" --channel-timeout=60 app:app',
             content,
         )
         self.assertIn("Environment=FLASK_ENV=production", content)
         self.assertIn("RestartSec=5", content)
         self.assertIn("TimeoutStopSec=15", content)
+        self.assertIn("NoNewPrivileges=true", content)
         self.assertLess(
             content.index("systemctl stop anki_pi"), content.index("git pull")
         )
+
+    def test_update_ps1_and_restore_ps1_hardening(self) -> None:
+        update_ps1 = (ROOT / "update.ps1").read_text(encoding="utf-8")
+        self.assertIn("flashcards_before_restore_*.db", update_ps1)
+        self.assertIn("$oldHead", update_ps1)
+        self.assertIn("git reset --hard $oldHead", update_ps1)
+        self.assertIn("NewGuid()", update_ps1)
+
+        restore_ps1 = (ROOT / "restore.ps1").read_text(encoding="utf-8")
+        self.assertIn("Win32_Process", restore_ps1)
+        self.assertIn("waitress-serve", restore_ps1)
 
     def test_restore_sh_commit_hash_regex_and_restart_handling(self) -> None:
         content = (ROOT / "restore.sh").read_text(encoding="utf-8")
         self.assertNotIn("awk -F'_' '{print $(NF-1)}'", content)
         self.assertIn(
-            "^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_update)?\\.db$",
+            "^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_[a-zA-Z0-9]+)?(_update)?\\.db$",
             content,
         )
         self.assertIn('"$VENV_DIR/bin/pip" install -r requirements.txt', content)
         self.assertNotIn("sudo systemctl restart anki_pi)", content)
 
         pattern = re.compile(
-            r"^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_update)?\.db$"
+            r"^flashcards_[0-9]{8}_[0-9]{6}_([a-f0-9]{4,40})(_[a-zA-Z0-9]+)?(_update)?\.db$"
         )
         match = pattern.match("flashcards_20260522_150953_d6a29c9_update.db")
         self.assertIsNotNone(match)
         assert match is not None
         self.assertEqual(match.group(1), "d6a29c9")
+
+        match_pid = pattern.match("flashcards_20260522_150953_d6a29c9_12345_update.db")
+        self.assertIsNotNone(match_pid)
+        assert match_pid is not None
+        self.assertEqual(match_pid.group(1), "d6a29c9")
 
         match_no_suffix = pattern.match("flashcards_20260522_150953_abcd123.db")
         self.assertIsNotNone(match_no_suffix)
@@ -342,6 +436,7 @@ class OpsConfigAndScriptsStaticTests(unittest.TestCase):
         ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
         self.assertIn("pytest -v", ci)
         self.assertIn("bash -n install.sh update.sh restore.sh", ci)
+        self.assertIn("CLI smoke test", ci)
         self.assertNotIn("python -m unittest discover", ci)
 
         pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")

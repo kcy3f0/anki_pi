@@ -99,7 +99,8 @@ class ReviewApiTests(unittest.TestCase):
 
     def test_passes_idempotency_key_to_review_service(self):
         with patch(
-            "app.db.submit_card_review", return_value="2026-09-07T00:00:00+00:00"
+            "domain.study_service.StudyService.submit_card_review",
+            return_value="2026-09-07T00:00:00+00:00",
         ) as submit:
             response = self.client.post(
                 "/study/api/review",
@@ -121,7 +122,8 @@ class ReviewApiTests(unittest.TestCase):
             self.assertEqual(resp.status_code, 400, msg=repr(payload))
 
         with patch(
-            "app.db.submit_card_review", return_value="2026-09-07T00:00:00+00:00"
+            "domain.study_service.StudyService.submit_card_review",
+            return_value="2026-09-07T00:00:00+00:00",
         ) as submit:
             resp = self.client.post(
                 "/study/api/review",
@@ -135,7 +137,10 @@ class ReviewApiTests(unittest.TestCase):
         self.assertEqual(resp.status_code, 200)
         submit.assert_called_once_with(2, 4, "dur-clamped", duration=600_000)
 
-        with patch("app.db.submit_card_review", side_effect=RuntimeError("db failure")):
+        with patch(
+            "domain.study_service.StudyService.submit_card_review",
+            side_effect=RuntimeError("db failure"),
+        ):
             err_resp = self.client.post(
                 "/study/api/review",
                 json={"card_id": 2, "rating": 3, "request_id": "err-500"},

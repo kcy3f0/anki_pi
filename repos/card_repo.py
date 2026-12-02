@@ -11,6 +11,7 @@ from typing import Any, List, Tuple
 from adapters.sql_helpers import (
     EXAM_DECKS_SUBQUERY,
     chunked,
+    count_learned_since,
     escape_like,
     fetch_card_decks,
 )
@@ -22,7 +23,7 @@ from domain.models import (
     ScheduledReview,
 )
 from domain.protocols import DatabaseAdapter, TimeProvider
-from schedulers.distribution import distribute_new_cards_for_active_exams
+from schedulers.distribution import sync_cards_for_active_exams
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +192,6 @@ class CardRepoImpl:
                 )
                 card_id = existing["id"]
                 merged = True
-                is_unlearned = (existing["reps"] or 0) == 0
             else:
                 cur.execute(
                     """
@@ -214,7 +214,6 @@ class CardRepoImpl:
                 )
                 card_id = cur.lastrowid
                 merged = False
-                is_unlearned = True
 
             if deck_ids:
                 try:
@@ -225,8 +224,8 @@ class CardRepoImpl:
                 except sqlite3.IntegrityError:
                     raise ValueError("所選牌組不存在或已被刪除！")
 
-            if deck_ids and is_unlearned:
-                distribute_new_cards_for_active_exams(conn, [card_id], now, self.time)
+            if deck_ids:
+                sync_cards_for_active_exams(conn, [card_id], now, self.time)
 
             return card_id, merged
 
@@ -274,13 +273,9 @@ class CardRepoImpl:
                 except sqlite3.IntegrityError:
                     raise ValueError("所選牌組不存在或已被刪除！")
 
-                card_meta = cur.execute(
-                    "SELECT reps FROM cards WHERE id = ?", (card_id,)
-                ).fetchone()
-                if card_meta and (card_meta["reps"] or 0) == 0:
-                    distribute_new_cards_for_active_exams(
-                        conn, [card_id], self.time.now_utc(), self.time
-                    )
+                sync_cards_for_active_exams(
+                    conn, [card_id], self.time.now_utc(), self.time
+                )
 
         self.adapter.transaction(_tx)
 
@@ -303,23 +298,24 @@ class CardRepoImpl:
         if not stripped:
             return 0, 0
 
-        lines = stripped.split("\n")
-        if len(lines) > self.CSV_MAX_ROWS:
-            raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
-
         try:
             reader = csv.reader(io.StringIO(stripped))
-            parsed_rows: list[tuple[str, str]] = []
-            for row in reader:
-                if not row or len(row) < 2:
-                    continue
-                front = self._validate_front(row[0])
-                back = self._validate_back(row[1])
-                if not front or not back:
-                    continue
-                parsed_rows.append((front, back))
+            raw_rows = list(reader)
         except csv.Error as e:
             raise ValueError(f"CSV 格式解析失敗：{str(e)}")
+
+        if len(raw_rows) > self.CSV_MAX_ROWS:
+            raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
+
+        parsed_rows: list[tuple[str, str]] = []
+        for row in raw_rows:
+            if not row or len(row) < 2:
+                continue
+            front = self._validate_front(row[0])
+            back = self._validate_back(row[1])
+            if not front or not back:
+                continue
+            parsed_rows.append((front, back))
 
         if not parsed_rows:
             return 0, 0
@@ -417,11 +413,7 @@ class CardRepoImpl:
                 except sqlite3.IntegrityError:
                     raise ValueError("所選牌組不存在或已被刪除！")
 
-                unlearned_ids = unlearned_existing_ids + new_card_ids
-                if unlearned_ids:
-                    distribute_new_cards_for_active_exams(
-                        conn, unlearned_ids, now, self.time
-                    )
+                sync_cards_for_active_exams(conn, touched_card_ids, now, self.time)
 
             return imported_count, merged_count
 
@@ -462,13 +454,7 @@ class CardRepoImpl:
         if limit <= 0:
             return
         day_start = self.time.day_cutoff_utc(review_time) - timedelta(days=1)
-        learned = conn.execute(
-            """SELECT COUNT(DISTINCT card_id) FROM revlog
-               WHERE review_state=0 AND review_time >= ?
-               AND id > CAST(COALESCE((SELECT value FROM settings
-                   WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)""",
-            (self.time.format_iso(day_start),),
-        ).fetchone()[0]
+        learned = count_learned_since(conn, self.time.format_iso(day_start))
         if learned >= limit:
             raise DailyNewLimitReached("今日新卡額度已用完，請重新載入學習清單。")
 
@@ -485,27 +471,29 @@ class CardRepoImpl:
         request_id: str | None = None,
         conn: Any = None,
         daily_new_limit: int | None = None,
+        skip_limit_check: bool = False,
     ) -> bool:
         """Atomically persist a card's schedule and its matching review log."""
 
         def _tx(c):
             if not c.in_transaction:
                 c.execute("BEGIN IMMEDIATE")
-            current = c.execute(
-                "SELECT reps FROM cards WHERE id=?", (card_id,)
-            ).fetchone()
-            if current is not None and not current["reps"]:
-                if daily_new_limit is not None:
-                    limit = max(0, daily_new_limit)
-                else:
-                    setting = c.execute(
-                        "SELECT value FROM settings WHERE key='daily_new_limit'"
-                    ).fetchone()
-                    try:
-                        limit = int(setting["value"]) if setting else 0
-                    except (TypeError, ValueError):
-                        limit = 0
-                self.check_daily_new_limit(c, review_time, limit)
+            if not skip_limit_check:
+                current = c.execute(
+                    "SELECT reps FROM cards WHERE id=?", (card_id,)
+                ).fetchone()
+                if current is not None and not current["reps"]:
+                    if daily_new_limit is not None:
+                        limit = max(0, daily_new_limit)
+                    else:
+                        setting = c.execute(
+                            "SELECT value FROM settings WHERE key='daily_new_limit'"
+                        ).fetchone()
+                        try:
+                            limit = int(setting["value"]) if setting else 0
+                        except (TypeError, ValueError):
+                            limit = 0
+                    self.check_daily_new_limit(c, review_time, limit)
 
             if request_id:
                 cursor = c.execute(

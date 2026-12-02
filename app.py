@@ -1,3 +1,4 @@
+from dataclasses import asdict
 import logging
 import os
 from pathlib import Path
@@ -7,6 +8,7 @@ from urllib.parse import urljoin, urlparse
 from flask import (
     Flask,
     Response,
+    current_app,
     flash,
     jsonify,
     redirect,
@@ -15,11 +17,13 @@ from flask import (
     stream_with_context,
     url_for,
 )
-from flask_wtf.csrf import CSRFError, CSRFProtect
+from flask_wtf.csrf import CSRFError, CSRFProtect, generate_csrf
 
 from config import Config
 import database as db
+from domain.events import DataClearedEvent, ProgressResetEvent
 from domain.models import DailyNewLimitReached
+from domain.study_service import AppContainer, create_app_container
 from forms import (
     CardForm,
     DeckForm,
@@ -37,11 +41,39 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = Flask(__name__)
-app.config.from_object(Config)
-csrf = CSRFProtect(app)
+_CSP_POLICY = (
+    "default-src 'self'; img-src 'self' data:; "
+    "style-src 'self'; script-src 'self'; font-src 'self'"
+)
 
-_MAX_REVIEW_DURATION_MS = 600_000
+
+def create_app(db_path: str | None = None, webhook_url: str | None = None) -> Flask:
+    flask_app = Flask(__name__)
+    flask_app.config.from_object(Config)
+    CSRFProtect(flask_app)
+    if db_path is not None:
+        flask_app.extensions["container"] = create_app_container(
+            db_path, webhook_url or ""
+        )
+    return flask_app
+
+
+app = create_app()
+
+
+def _get_container() -> AppContainer:
+    container = current_app.extensions.get("container")
+    if container is not None:
+        return container
+    return db.get_container()
+
+
+def _get_daily_new_limit(c: AppContainer) -> int:
+    raw = c.settings_repo.get("daily_new_limit", "0")
+    try:
+        return max(0, int(raw or "0"))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _compute_asset_version() -> str:
@@ -59,10 +91,18 @@ ASSET_VERSION = _compute_asset_version()
 
 
 def is_safe_url(target):
-    if not target:
+    if not isinstance(target, str) or not target:
+        return False
+    if "\\" in target or any(ord(ch) < 32 or ord(ch) == 127 for ch in target):
         return False
     ref_url = urlparse(request.host_url)
     test_url = urlparse(urljoin(request.host_url, target))
+    if (
+        test_url.username is not None
+        or test_url.password is not None
+        or "@" in test_url.netloc
+    ):
+        return False
     return test_url.scheme in ("http", "https") and ref_url.netloc == test_url.netloc
 
 
@@ -79,17 +119,33 @@ def _is_submitted_from_index() -> bool:
     return bool(ref and is_safe_url(ref) and urlparse(ref).path == url_for("index"))
 
 
+_MAX_REVIEW_DURATION_MS = 600_000
+
+
 @app.after_request
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
     if (
         request.path.startswith("/study/api/")
         or request.path == "/settings/export-revlog"
     ):
         response.headers["Cache-Control"] = "no-store"
+    elif response.mimetype == "text/html":
+        response.headers.setdefault("Cache-Control", "no-cache, private")
     return response
+
+
+@app.route("/health")
+def health_check():
+    try:
+        _get_container().adapter.execute("SELECT 1")
+        return jsonify({"status": "ok"}), 200
+    except Exception:
+        logger.exception("Health check failed")
+        return jsonify({"status": "error"}), 503
 
 
 @app.errorhandler(CSRFError)
@@ -172,25 +228,27 @@ def index():
 
 @app.route("/folders/add", methods=["POST"])
 def add_folder():
+    c = _get_container()
     form = FolderForm()
     if form.validate_on_submit():
         try:
-            db.create_folder(form.name.data)
+            c.folder_deck_repo.create_folder(form.name.data)
             flash("資料夾建立成功！", "success")
             return redirect(url_for("index"))
         except ValueError as e:
+            form.name.errors.append(str(e))
             flash(f"資料夾建立失敗: {str(e)}", "danger")
     else:
         _flash_form_errors(form, "資料夾建立失敗")
 
-    return _render_index_page(folder_form=form)
+    return _render_index_page(folder_form=form, active_modal="add-folder-modal")
 
 
 @app.route("/folders/delete/<int:folder_id>", methods=["POST"])
 def delete_folder(folder_id):
     form = EmptyForm()
     if form.validate_on_submit():
-        db.delete_folder(folder_id)
+        _get_container().folder_deck_repo.delete_folder(folder_id)
         flash("資料夾已刪除！", "warning")
     else:
         flash("刪除失敗：CSRF 憑證無效或已過期，請重新整理頁面再試。", "danger")
@@ -199,21 +257,23 @@ def delete_folder(folder_id):
 
 @app.route("/decks/add", methods=["POST"])
 def add_deck():
-    folders_all = db.get_all_folders()
+    c = _get_container()
+    folders_all = [asdict(f) for f in c.folder_deck_repo.list_all_folders()]
     form = DeckForm()
     form.folders.choices = [(f["id"], f["name"]) for f in folders_all]
 
     if form.validate_on_submit():
         try:
-            db.create_deck(form.name.data, form.folders.data)
+            c.folder_deck_repo.create_deck(form.name.data, form.folders.data)
             flash("牌組建立成功！", "success")
             return redirect(url_for("index"))
         except ValueError as e:
+            form.name.errors.append(str(e))
             flash(f"牌組建立失敗: {str(e)}", "danger")
     else:
         _flash_form_errors(form, "牌組建立失敗")
 
-    return _render_index_page(deck_form=form)
+    return _render_index_page(deck_form=form, active_modal="add-deck-modal")
 
 
 @app.route("/decks/edit/<int:deck_id>", methods=["GET", "POST"])
@@ -520,6 +580,11 @@ def get_study_cards_api():
         return jsonify({"error": "Internal server error"}), 500
 
 
+@app.route("/study/api/csrf-token")
+def get_csrf_token_api():
+    return jsonify({"csrf_token": generate_csrf()}), 200
+
+
 @app.route("/study/api/review", methods=["POST"])
 def review_card_api():
     data = request.get_json(silent=True)
@@ -568,12 +633,15 @@ def review_card_api():
         duration_ms = min(duration_ms, _MAX_REVIEW_DURATION_MS)
 
     try:
+        study_service = _get_container().study_service
         if duration_ms is not None:
-            next_review = db.submit_card_review(
+            next_review = study_service.submit_card_review(
                 card_id, rating, request_id.strip(), duration=duration_ms
             )
         else:
-            next_review = db.submit_card_review(card_id, rating, request_id.strip())
+            next_review = study_service.submit_card_review(
+                card_id, rating, request_id.strip()
+            )
     except DailyNewLimitReached as error:
         return jsonify({"error": str(error)}), 409
     except ValueError as error:
@@ -596,8 +664,39 @@ def review_card_api():
 # Settings Routing
 
 
+def _render_settings_page(
+    c: AppContainer,
+    *,
+    desired_retention: float | None = None,
+    fsrs_weights: str | None = None,
+    daily_new_limit: int | str | None = None,
+):
+    if desired_retention is None:
+        retention_val = c.settings_repo.get("desired_retention", "0.9")
+        try:
+            desired_retention = float(retention_val or "0.9")
+        except (ValueError, TypeError):
+            desired_retention = 0.9
+
+    if fsrs_weights is None:
+        fsrs_weights = c.settings_repo.get("fsrs_weights", "") or ""
+        if fsrs_weights == "預設 (尚未最佳化)":
+            fsrs_weights = ""
+
+    if daily_new_limit is None:
+        daily_new_limit = _get_daily_new_limit(c)
+
+    return render_template(
+        "settings.html",
+        desired_retention=desired_retention,
+        fsrs_weights=fsrs_weights,
+        daily_new_limit=daily_new_limit,
+    )
+
+
 @app.route("/settings", methods=["GET", "POST"])
 def settings():
+    c = _get_container()
     if request.method == "POST":
         form = EmptyForm()
         if form.validate_on_submit():
@@ -605,7 +704,7 @@ def settings():
             try:
                 val = float(desired_retention)
                 if 0.7 <= val <= 0.99:
-                    db.set_setting("desired_retention", str(val))
+                    c.settings_repo.set("desired_retention", str(val))
                     flash(
                         f"設定已更新！FSRS 記憶程度（期望保留率）已設為 {int(val * 100)}%",
                         "success",
@@ -618,31 +717,14 @@ def settings():
             flash("CSRF 驗證失敗，請重試。", "danger")
         return redirect(url_for("settings"))
 
-    retention_val = db.get_setting("desired_retention", "0.9")
-    try:
-        retention = float(retention_val)
-    except (ValueError, TypeError):
-        retention = 0.9
-
-    weights_val = db.get_setting("fsrs_weights", "") or ""
-    if weights_val == "預設 (尚未最佳化)":
-        weights_val = ""
-    try:
-        daily_new_limit = max(0, int(db.get_setting("daily_new_limit", "0")))
-    except (TypeError, ValueError):
-        daily_new_limit = 0
-    return render_template(
-        "settings.html",
-        desired_retention=retention,
-        fsrs_weights=weights_val,
-        daily_new_limit=daily_new_limit,
-    )
+    return _render_settings_page(c)
 
 
 @app.route("/settings/export-revlog")
 def export_revlog():
+    c = _get_container()
     return Response(
-        stream_with_context(db.stream_revlog_csv()),
+        stream_with_context(c.study_service.stream_revlog_csv()),
         mimetype="text/csv",
         headers={"Content-disposition": "attachment; filename=revlog.csv"},
     )
@@ -650,26 +732,29 @@ def export_revlog():
 
 @app.route("/settings/update-weights", methods=["POST"])
 def update_weights():
+    c = _get_container()
     form = EmptyForm()
     if form.validate_on_submit():
         weights = (request.form.get("fsrs_weights") or "").strip()
         if not weights or weights == "預設 (尚未最佳化)":
-            db.set_setting("fsrs_weights", "")
+            c.settings_repo.set("fsrs_weights", "")
             flash("已恢復為 FSRS 預設參數！", "success")
-        else:
-            try:
-                w_list = [float(x.strip()) for x in weights.split(",")]
-                if len(w_list) == 21:
-                    db.validate_fsrs_weights(w_list)
-                    db.set_setting("fsrs_weights", weights)
-                    flash("FSRS 參數已更新！", "success")
-                else:
-                    flash(
-                        f"參數數量不正確 ({len(w_list)})。目前版本需要 21 個數值。",
-                        "danger",
-                    )
-            except ValueError as e:
-                flash(f"參數無效：{str(e)}", "danger")
+            return redirect(url_for("settings"))
+        try:
+            w_list = [float(x.strip()) for x in weights.split(",")]
+            if len(w_list) == 21:
+                c.fsrc_scheduler.validate_parameters(tuple(w_list))
+                c.settings_repo.set("fsrs_weights", weights)
+                flash("FSRS 參數已更新！", "success")
+                return redirect(url_for("settings"))
+            flash(
+                f"參數數量不正確 ({len(w_list)})。目前版本需要 21 個數值。",
+                "danger",
+            )
+            return _render_settings_page(c, fsrs_weights=weights)
+        except ValueError as e:
+            flash(f"參數無效：{str(e)}", "danger")
+            return _render_settings_page(c, fsrs_weights=weights)
     else:
         flash("CSRF 驗證失敗", "danger")
     return redirect(url_for("settings"))
@@ -677,22 +762,25 @@ def update_weights():
 
 @app.route("/settings/daily-new-limit", methods=["POST"])
 def update_daily_new_limit():
+    c = _get_container()
     form = EmptyForm()
     if form.validate_on_submit():
         raw_val = request.form.get("daily_new_limit", "").strip()
         if not raw_val or raw_val == "0":
-            db.set_setting("daily_new_limit", "0")
+            c.settings_repo.set("daily_new_limit", "0")
             flash("每日新卡上限已取消（不限制數量）。", "success")
-        else:
-            try:
-                limit = int(raw_val)
-                if 0 <= limit <= 10000:
-                    db.set_setting("daily_new_limit", str(limit))
-                    flash(f"每日新卡上限已設為 {limit} 張。", "success")
-                else:
-                    flash("每日新卡上限必須介於 0 到 10000（0 代表不限制）。", "danger")
-            except (TypeError, ValueError):
-                flash("每日新卡上限必須是整數。", "danger")
+            return redirect(url_for("settings"))
+        try:
+            limit = int(raw_val)
+            if 0 <= limit <= 10000:
+                c.settings_repo.set("daily_new_limit", str(limit))
+                flash(f"每日新卡上限已設為 {limit} 張。", "success")
+                return redirect(url_for("settings"))
+            flash("每日新卡上限必須介於 0 到 10000（0 代表不限制）。", "danger")
+            return _render_settings_page(c, daily_new_limit=raw_val)
+        except (TypeError, ValueError):
+            flash("每日新卡上限必須是整數。", "danger")
+            return _render_settings_page(c, daily_new_limit=raw_val)
     else:
         flash("CSRF 驗證失敗", "danger")
     return redirect(url_for("settings"))
@@ -700,9 +788,11 @@ def update_daily_new_limit():
 
 @app.route("/settings/reset-progress", methods=["POST"])
 def reset_progress():
+    c = _get_container()
     form = EmptyForm()
     if form.validate_on_submit():
-        db.reset_all_learning_progress()
+        c.card_repo.reset_all_progress()
+        c.notifier.notify(ProgressResetEvent())
         flash("已成功重置所有記憶卡的學習進度！", "success")
     else:
         flash("CSRF 驗證失敗，請重試。", "danger")
@@ -711,9 +801,11 @@ def reset_progress():
 
 @app.route("/settings/clear-data", methods=["POST"])
 def clear_data():
+    c = _get_container()
     form = EmptyForm()
     if form.validate_on_submit():
-        db.delete_all_app_data()
+        c.settings_repo.clear_all_data()
+        c.notifier.notify(DataClearedEvent())
         flash("已清空所有記憶卡、牌組與資料夾資料！", "danger")
     else:
         flash("CSRF 驗證失敗，請重試。", "danger")

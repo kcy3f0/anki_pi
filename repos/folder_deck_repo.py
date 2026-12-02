@@ -5,6 +5,7 @@ import sqlite3
 
 from domain.models import DeckRow, FolderWithDecks
 from domain.protocols import DatabaseAdapter, TimeProvider
+from schedulers.distribution import sync_cards_for_active_exams
 
 
 class FolderDeckRepoImpl:
@@ -22,7 +23,11 @@ class FolderDeckRepoImpl:
             stats_rows = conn.execute(
                 """
                 SELECT cd.deck_id,
-                       SUM(CASE WHEN c.reps = 0 OR c.reps IS NULL THEN 1 ELSE 0 END) as new_count,
+                       SUM(CASE
+                           WHEN (c.reps = 0 OR c.reps IS NULL)
+                             AND c.next_review <= ?
+                           THEN 1 ELSE 0
+                       END) as new_count,
                        SUM(CASE
                            WHEN c.reps > 0 AND (
                                (c.state IN (1, 3) AND c.next_review <= ?)
@@ -35,7 +40,7 @@ class FolderDeckRepoImpl:
                 JOIN cards c ON cd.card_id = c.id
                 GROUP BY cd.deck_id
                 """,
-                (now_str, day_cutoff_str),
+                (now_str, now_str, day_cutoff_str),
             ).fetchall()
             deck_folders_rows = conn.execute(
                 """
@@ -175,6 +180,12 @@ class FolderDeckRepoImpl:
                 raise ValueError(f"牌組名稱「{clean_name}」已被其他牌組使用！")
             if cur.rowcount == 0:
                 raise ValueError("找不到該牌組！")
+            old_folder_ids = {
+                r["folder_id"]
+                for r in cur.execute(
+                    "SELECT folder_id FROM deck_folders WHERE deck_id = ?", (deck_id,)
+                ).fetchall()
+            }
             cur.execute("DELETE FROM deck_folders WHERE deck_id = ?", (deck_id,))
             if folder_ids:
                 try:
@@ -190,6 +201,18 @@ class FolderDeckRepoImpl:
                     "(SELECT card_id FROM card_decks WHERE deck_id = ?)",
                     (card_type, deck_id),
                 )
+            added_folder_ids = set(folder_ids or []) - old_folder_ids
+            if added_folder_ids:
+                card_rows = cur.execute(
+                    "SELECT card_id FROM card_decks WHERE deck_id = ?", (deck_id,)
+                ).fetchall()
+                if card_rows:
+                    sync_cards_for_active_exams(
+                        conn,
+                        [r["card_id"] for r in card_rows],
+                        self.time.now_utc(),
+                        self.time,
+                    )
 
         self.adapter.transaction(_tx)
 

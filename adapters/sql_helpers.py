@@ -30,6 +30,21 @@ def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def count_learned_since(conn: Any, day_start_iso: str) -> int:
+    """Count distinct new cards learned since `day_start_iso`, respecting learning reset."""
+    row = conn.execute(
+        """
+        SELECT COUNT(DISTINCT card_id) AS cnt
+        FROM revlog
+        WHERE review_state = 0 AND review_time >= ?
+          AND id > CAST(COALESCE((SELECT value FROM settings
+              WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)
+        """,
+        (day_start_iso,),
+    ).fetchone()
+    return int(row["cnt"]) if row else 0
+
+
 def fetch_card_decks(
     conn: Any, card_ids: Sequence[int]
 ) -> tuple[dict[int, list[str]], dict[int, list[int]]]:

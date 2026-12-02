@@ -1,23 +1,18 @@
 # database.py - Strangler Fig facade: delegates to domain/repo/scheduler modules
 from __future__ import annotations
 
-import csv
-import io
+from datetime import timedelta, timezone
 import logging
-import math
 import os
 import sqlite3
-from datetime import timedelta, timezone
-from functools import lru_cache
 from typing import TYPE_CHECKING, Iterator
 
 from adapters.sqlite_adapter import SqliteAdapter
 from config import Config
 from domain.models import CardRow, CardScope, ExamScope
 from domain.protocols import Notifier
+from domain.study_service import AppContainer, StudyService, create_app_container
 from domain.time_provider import SystemTimeProvider
-from notifiers.discord_notifier import DiscordNotifier
-from notifiers.null_notifier import NullNotifier
 from repos.card_repo import CardRepoImpl
 from repos.folder_deck_repo import FolderDeckRepoImpl
 from repos.settings_repo import SettingsRepoImpl
@@ -33,6 +28,7 @@ _explicit_webhook_url: str | None = None
 _configured: bool = False
 
 if TYPE_CHECKING:
+    _container: AppContainer
     _adapter: SqliteAdapter
     _time_provider: SystemTimeProvider
     _card_repo: CardRepoImpl
@@ -41,9 +37,11 @@ if TYPE_CHECKING:
     _fsrc_scheduler: FsrcSchedulerImpl
     _exam_scheduler: ExamSchedulerImpl
     _notifier: Notifier
+    _study_service: StudyService
 
 _LAZY_SINGLETONS = frozenset(
     {
+        "_container",
         "_adapter",
         "_time_provider",
         "_card_repo",
@@ -52,6 +50,7 @@ _LAZY_SINGLETONS = frozenset(
         "_fsrc_scheduler",
         "_exam_scheduler",
         "_notifier",
+        "_study_service",
     }
 )
 
@@ -67,9 +66,9 @@ def configure_database(
 ) -> None:
     """Initialize or reconfigure database adapter and domain service singletons."""
     global _db_path, _explicit_db_path, _explicit_webhook_url, _configured
-    global _adapter, _time_provider, _card_repo
+    global _container, _adapter, _time_provider, _card_repo
     global _folder_deck_repo, _settings_repo, _fsrc_scheduler
-    global _exam_scheduler, _notifier
+    global _exam_scheduler, _notifier, _study_service
 
     _close_current_adapter()
 
@@ -91,20 +90,22 @@ def configure_database(
             "DISCORD_WEBHOOK_URL", Config.DISCORD_WEBHOOK_URL
         )
 
-    _adapter = SqliteAdapter(_db_path)
-    _time_provider = SystemTimeProvider()
-    _card_repo = CardRepoImpl(_adapter, _time_provider)
-    _folder_deck_repo = FolderDeckRepoImpl(_adapter, _time_provider)
-    _settings_repo = SettingsRepoImpl(_adapter)
-    _fsrc_scheduler = FsrcSchedulerImpl()
-    _exam_scheduler = ExamSchedulerImpl(
-        _adapter, _card_repo, _folder_deck_repo, _settings_repo, _time_provider
-    )
-    if resolved_webhook:
-        _notifier = DiscordNotifier(resolved_webhook)
-    else:
-        _notifier = NullNotifier()
+    _container = create_app_container(_db_path, resolved_webhook or "")
+    _adapter = _container.adapter
+    _time_provider = _container.time_provider
+    _card_repo = _container.card_repo
+    _folder_deck_repo = _container.folder_deck_repo
+    _settings_repo = _container.settings_repo
+    _fsrc_scheduler = _container.fsrc_scheduler
+    _exam_scheduler = _container.exam_scheduler
+    _notifier = _container.notifier
+    _study_service = _container.study_service
     _configured = True
+
+
+def get_container() -> AppContainer:
+    _ensure_configured()
+    return _container
 
 
 def _ensure_configured() -> None:
@@ -344,125 +345,11 @@ def get_study_cards(deck_id=None, folder_id=None, exam_id=None):
     )
 
 
-def _parse_retention(raw: str | None) -> float:
-    candidate = raw or "0.9"
-    try:
-        val = float(candidate)
-        if math.isfinite(val) and 0.0 < val < 1.0:
-            return val
-    except (TypeError, ValueError):
-        pass
-    logger.warning("設定中的 desired_retention 無效 (%r)，改用預設 0.9", raw)
-    return 0.9
-
-
-@lru_cache(maxsize=16)
-def _parse_validated_weights(weights_str: str) -> tuple[float, ...]:
-    weights = tuple(float(w.strip()) for w in weights_str.split(","))
-    FsrcSchedulerImpl().validate_parameters(weights)
-    return weights
-
-
-def _parse_fsrs_parameters(raw: str | None) -> tuple[float, ...] | None:
-    weights_str = (raw or "").strip()
-    if not weights_str or weights_str == "預設 (尚未最佳化)":
-        return None
-    try:
-        return _parse_validated_weights(weights_str)
-    except ValueError as e:
-        logger.error("FSRS 參數解析或驗證失敗，改用預設參數: %s", e)
-        return None
-
-
 def submit_card_review(card_id, rating_val, request_id=None, duration=0):
     _ensure_configured()
-    now = _time_provider.now_utc()
-
-    def _tx(conn):
-        if request_id:
-            prior = _card_repo.get_review_request(request_id, conn=conn)
-            if prior:
-                prior_card_id, prior_next_review = prior
-                if prior_card_id != card_id:
-                    raise ValueError("request_id 已被其他卡片使用。")
-                return ("cached", prior_next_review, None)
-
-        card_state = _card_repo.get_card_state(card_id, conn=conn)
-        if not card_state:
-            logger.warning("嘗試複習不存在的卡片: card_id=%d", card_id)
-            return ("missing", None, None)
-
-        settings_map = _settings_repo.get_many(
-            ("desired_retention", "fsrs_weights", "daily_new_limit"), conn=conn
-        )
-        try:
-            daily_new_limit = max(
-                0, int(settings_map.get("daily_new_limit", "0") or "0")
-            )
-        except (TypeError, ValueError):
-            daily_new_limit = 0
-
-        if not card_state.reps and daily_new_limit > 0:
-            _card_repo.check_daily_new_limit(conn, now, daily_new_limit)
-
-        retention = _parse_retention(settings_map.get("desired_retention"))
-        parameters = _parse_fsrs_parameters(settings_map.get("fsrs_weights"))
-        exam_cutoff = _exam_scheduler.get_earliest_exam_cutoff(
-            card_id, now=now, conn=conn
-        )
-
-        scheduled = _fsrc_scheduler.review(
-            card_state,
-            rating_val,
-            now,
-            retention,
-            exam_cutoff,
-            parameters=parameters,
-        )
-
-        reps = card_state.reps + 1
-        lapses = card_state.lapses + (1 if rating_val == 1 else 0)
-
-        saved = _card_repo.save_review_with_log(
-            card_id,
-            scheduled,
-            reps,
-            lapses,
-            now,
-            rating_val,
-            card_state.state,
-            duration=duration,
-            request_id=request_id,
-            conn=conn,
-            daily_new_limit=daily_new_limit,
-        )
-        card_row = _card_repo.get_by_id(card_id, conn=conn)
-        if not saved:
-            return ("cached", card_row.next_review if card_row else None, None)
-        return ("saved", card_row, scheduled)
-
-    status, payload, scheduled = _adapter.transaction(_tx)
-    if status == "missing":
-        return None
-    if status == "cached":
-        return payload
-
-    card_row = payload
-    deck_names = card_row.deck_names if card_row else []
-
-    from domain.events import CardReviewedEvent
-
-    _notifier.notify(
-        CardReviewedEvent(
-            card_id=card_id,
-            front=card_row.front if card_row else "",
-            rating=rating_val,
-            deck_names=deck_names,
-            next_review=scheduled.next_review,
-        )
+    return _study_service.submit_card_review(
+        card_id, rating_val, request_id=request_id, duration=duration
     )
-
-    return _time_provider.format_iso(scheduled.next_review)
 
 
 # --- System/Settings Operations ---
@@ -613,47 +500,12 @@ def get_today_summary_stats():
 def stream_revlog_csv(batch_size: int = 1000) -> Iterator[str]:
     """Yield revlog CSV lines in batches to keep memory bounded."""
     _ensure_configured()
-    buf = io.StringIO()
-    writer = csv.writer(buf)
-    writer.writerow(
-        ["card_id", "review_time", "review_rating", "review_state", "review_duration"]
-    )
-    yield buf.getvalue()
-
-    last_id = 0
-    while True:
-        rows = _card_repo.list_revlog_batch(last_id, batch_size)
-        if not rows:
-            break
-
-        buf = io.StringIO()
-        writer = csv.writer(buf)
-        for r in rows:
-            last_id = r["id"]
-            dt = _time_provider.parse_iso(r["review_time"])
-            if dt is None:
-                logger.warning(
-                    "revlog id=%s 的 review_time 無效 (%r)，以空值匯出",
-                    r["id"],
-                    r["review_time"],
-                )
-                ts_ms: int | str = ""
-            else:
-                ts_ms = int(dt.timestamp() * 1000)
-            writer.writerow(
-                [
-                    r["card_id"],
-                    ts_ms,
-                    r["review_rating"],
-                    r["review_state"],
-                    r["review_duration"],
-                ]
-            )
-        yield buf.getvalue()
+    return _study_service.stream_revlog_csv(batch_size=batch_size)
 
 
 def get_revlog_csv_string():
-    return "".join(stream_revlog_csv())
+    _ensure_configured()
+    return _study_service.get_revlog_csv_string()
 
 
 def init_db_schema():

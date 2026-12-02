@@ -67,26 +67,27 @@ def schedule_card_batch(
     return updates, plans
 
 
-def distribute_new_cards_for_active_exams(
+def sync_cards_for_active_exams(
     conn: Any,
     card_ids: Sequence[int],
     now: datetime,
     time_provider: TimeProvider,
 ) -> list[SchedulePlan]:
-    """Distribute unreviewed (reps=0) cards belonging to active future exams across remaining days."""
+    """Sync unreviewed (reps=0) and late (reps>0, next_review > exam_date) cards for active future exams."""
     unique_ids = list(dict.fromkeys(card_ids))
     if not unique_ids:
         return []
 
     now_str = time_provider.format_iso(now)
-    earliest_by_card: dict[int, tuple[int, datetime]] = {}
+    earliest_by_card: dict[int, tuple[int, datetime, int, str | None]] = {}
 
     for batch in chunked(unique_ids):
         placeholders = ",".join("?" for _ in batch)
         # Placeholders contains only "?" tokens.
         rows = conn.execute(
             f"""
-            SELECT c.id AS card_id, e.id AS exam_id, e.date AS exam_date
+            SELECT c.id AS card_id, c.reps AS reps, c.next_review AS next_review,
+                   e.id AS exam_id, e.date AS exam_date
             FROM cards c
             JOIN card_decks cd ON cd.card_id = c.id
             JOIN (
@@ -102,7 +103,6 @@ def distribute_new_cards_for_active_exams(
                 WHERE ex.date > ? AND ex.processed = 0
             ) e ON e.deck_id = cd.deck_id
             WHERE c.id IN ({placeholders})
-              AND (c.reps = 0 OR c.reps IS NULL)
             """,  # nosec B608
             (now_str, now_str, *batch),
         ).fetchall()
@@ -114,31 +114,69 @@ def distribute_new_cards_for_active_exams(
             cid = row["card_id"]
             current = earliest_by_card.get(cid)
             if current is None or exam_dt < current[1]:
-                earliest_by_card[cid] = (row["exam_id"], exam_dt)
+                earliest_by_card[cid] = (
+                    row["exam_id"],
+                    exam_dt,
+                    row["reps"] or 0,
+                    row["next_review"],
+                )
 
     if not earliest_by_card:
         return []
 
-    cards_by_exam: dict[tuple[int, datetime], list[int]] = {}
-    for cid, (exam_id, exam_dt) in earliest_by_card.items():
-        cards_by_exam.setdefault((exam_id, exam_dt), []).append(cid)
+    new_by_exam: dict[tuple[int, datetime], list[int]] = {}
+    late_by_exam: dict[tuple[int, datetime], list[int]] = {}
+    for cid, (exam_id, exam_dt, reps, next_review_str) in earliest_by_card.items():
+        if reps == 0:
+            new_by_exam.setdefault((exam_id, exam_dt), []).append(cid)
+        elif next_review_str:
+            nr_dt = time_provider.parse_iso(next_review_str)
+            if nr_dt is not None and nr_dt > exam_dt:
+                late_by_exam.setdefault((exam_id, exam_dt), []).append(cid)
 
     all_updates: list[tuple[str, int]] = []
     all_plans: list[SchedulePlan] = []
-    for (_exam_id, exam_dt), group_card_ids in cards_by_exam.items():
+    all_exam_keys = set(new_by_exam.keys()) | set(late_by_exam.keys())
+    for exam_key in all_exam_keys:
+        _exam_id, exam_dt = exam_key
         slots, cap_date = compute_exam_distribution_window(exam_dt, now, time_provider)
-        updates, plans = schedule_card_batch(
-            group_card_ids,
-            now,
-            slots,
-            cap_date,
-            time_provider,
-            zero_jitter_on_day_zero=True,
-            random_start_when_under_slots=True,
-        )
-        all_updates.extend(updates)
-        all_plans.extend(plans)
+        new_group = new_by_exam.get(exam_key, [])
+        if new_group:
+            updates, plans = schedule_card_batch(
+                new_group,
+                now,
+                slots,
+                cap_date,
+                time_provider,
+                zero_jitter_on_day_zero=True,
+                random_start_when_under_slots=True,
+            )
+            all_updates.extend(updates)
+            all_plans.extend(plans)
+        late_group = late_by_exam.get(exam_key, [])
+        if late_group:
+            updates, plans = schedule_card_batch(
+                late_group,
+                now,
+                slots,
+                cap_date,
+                time_provider,
+                zero_jitter_on_day_zero=False,
+                random_start_when_under_slots=True,
+            )
+            all_updates.extend(updates)
+            all_plans.extend(plans)
 
     if all_updates:
         conn.executemany("UPDATE cards SET next_review = ? WHERE id = ?", all_updates)
     return all_plans
+
+
+def distribute_new_cards_for_active_exams(
+    conn: Any,
+    card_ids: Sequence[int],
+    now: datetime,
+    time_provider: TimeProvider,
+) -> list[SchedulePlan]:
+    """Distribute unreviewed (reps=0) cards belonging to active future exams across remaining days."""
+    return sync_cards_for_active_exams(conn, card_ids, now, time_provider)

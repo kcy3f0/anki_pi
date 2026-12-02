@@ -39,3 +39,4 @@ class Config:
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
     SEND_FILE_MAX_AGE_DEFAULT = 0 if _debug else 3600
+    WTF_CSRF_TIME_LIMIT = 28800  # 8 hours for long study sessions

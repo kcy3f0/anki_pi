@@ -438,6 +438,244 @@ class PersistenceRegressionTests(unittest.TestCase):
             self.assertIsNotNone(probe_mod.parse_db_datetime("2026-09-07T00:00:00Z"))
         self.assertFalse(unused_db.exists())
 
+    def test_nested_transaction_raises_runtime_error_without_rollback(self):
+        repo = FolderDeckRepoImpl(self.adapter, FixedTimeProvider(self.now))
+
+        def outer(conn):
+            conn.execute("INSERT INTO decks (name) VALUES ('OuterDeck')")
+            with self.assertRaises(RuntimeError):
+                self.adapter.execute("INSERT INTO decks (name) VALUES ('InnerDeck')")
+            with self.assertRaises(RuntimeError):
+                self.adapter.transaction(lambda c: None)
+
+        self.adapter.transaction(outer)
+        names = [d.name for d in repo.list_all_decks()]
+        self.assertEqual(names, ["OuterDeck"])
+
+    def test_schema_migration_v0_to_v1_backup_indexes_and_normalization(self):
+        mig_path = Path(self.temp_dir.name) / "migrate_v0.db"
+        raw = sqlite3.connect(mig_path)
+        try:
+            raw.executescript(
+                """
+                CREATE TABLE folders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+                CREATE TABLE decks (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+                CREATE TABLE cards (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    front TEXT NOT NULL,
+                    back TEXT NOT NULL,
+                    next_review TEXT NOT NULL,
+                    state INTEGER DEFAULT 0,
+                    step INTEGER DEFAULT 0,
+                    stability REAL,
+                    difficulty REAL,
+                    last_review TEXT,
+                    reps INTEGER DEFAULT 0,
+                    lapses INTEGER DEFAULT 0,
+                    card_type TEXT DEFAULT 'recognize'
+                );
+                CREATE TABLE exams (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    date TEXT NOT NULL,
+                    processed INTEGER DEFAULT 0
+                );
+                CREATE INDEX idx_exams_date ON exams(date);
+                CREATE INDEX idx_exams_processed ON exams(processed);
+                INSERT INTO cards (front, back, next_review, state, reps)
+                VALUES ('legacy-tz', 'b1', '2026-06-15T01:00:00+08:00', 1, 0);
+                """
+            )
+            raw.commit()
+        finally:
+            raw.close()
+
+        adapter = SqliteAdapter(str(mig_path))
+        try:
+            uv = adapter.execute("PRAGMA user_version")[0]["user_version"]
+            self.assertEqual(uv, 1)
+
+            indexes = {
+                r["name"]
+                for r in adapter.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+            self.assertIn("idx_exams_processed_date", indexes)
+            self.assertNotIn("idx_exams_date", indexes)
+            self.assertNotIn("idx_exams_processed", indexes)
+
+            card = adapter.execute(
+                "SELECT next_review, state FROM cards WHERE front = 'legacy-tz'"
+            )[0]
+            self.assertEqual(card["next_review"], "2026-06-14T17:00:00+00:00")
+            self.assertEqual(card["state"], 0)
+
+            backups = list(
+                (mig_path.parent / "backups").glob("flashcards_pre_migrate_*.db")
+            )
+            self.assertEqual(len(backups), 1)
+        finally:
+            adapter.close()
+
+    def test_process_expired_handles_over_10000_cards_and_eqp_uses_index(self):
+        from schedulers.exam_scheduler import ExamSchedulerImpl
+        from repos.settings_repo import SettingsRepoImpl
+
+        tp = FixedTimeProvider(self.now)
+        fd_repo = FolderDeckRepoImpl(self.adapter, tp)
+        s_repo = SettingsRepoImpl(self.adapter)
+        sched = ExamSchedulerImpl(self.adapter, self.repo, fd_repo, s_repo, tp)
+
+        deck_id = fd_repo.create_deck("BigExamDeck")
+        now_str = tp.format_iso(self.now)
+
+        def _bulk_insert(conn):
+            conn.executemany(
+                "INSERT INTO cards (front, back, next_review, state, reps) VALUES (?, ?, ?, 0, 0)",
+                [(f"big_{i}", "b", now_str) for i in range(10005)],
+            )
+            conn.executemany(
+                "INSERT INTO card_decks (card_id, deck_id) SELECT id, ? FROM cards",
+                [(deck_id,)],
+            )
+
+        self.adapter.transaction(_bulk_insert)
+        past_exam = tp.format_iso(self.now - timedelta(days=1))
+        future_exam = tp.format_iso(self.now + timedelta(days=10))
+        self.adapter.execute(
+            "INSERT INTO exams (name, date, processed) VALUES ('Past', ?, 0)",
+            (past_exam,),
+        )
+        past_id = self.adapter.execute("SELECT last_insert_rowid() AS id")[0]["id"]
+        self.adapter.execute(
+            "INSERT INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
+            (past_id, deck_id),
+        )
+        self.adapter.execute(
+            "INSERT INTO exams (name, date, processed) VALUES ('Future', ?, 0)",
+            (future_exam,),
+        )
+        future_id = self.adapter.execute("SELECT last_insert_rowid() AS id")[0]["id"]
+        self.adapter.execute(
+            "INSERT INTO exam_decks (exam_id, deck_id) VALUES (?, ?)",
+            (future_id, deck_id),
+        )
+
+        plans = sched.process_expired(self.now)
+        self.assertEqual(len(plans), 10005)
+        past_row = self.adapter.execute(
+            "SELECT processed FROM exams WHERE id = ?", (past_id,)
+        )[0]
+        self.assertEqual(past_row["processed"], 1)
+
+        # Verify get_today_summary_stats query plan uses idx_cards_next_review
+        eqp = self.adapter.execute(
+            "EXPLAIN QUERY PLAN SELECT 1 FROM cards c WHERE c.next_review <= ?",
+            (now_str,),
+        )
+        details = " ".join(r["detail"] for r in eqp)
+        self.assertIn("idx_cards_next_review", details)
+
+    def test_badge_new_count_matches_get_due_cards_and_syncs_on_folder_or_card_move(
+        self,
+    ):
+        from schedulers.exam_scheduler import ExamSchedulerImpl
+        from repos.settings_repo import SettingsRepoImpl
+
+        tp = FixedTimeProvider(self.now)
+        fd_repo = FolderDeckRepoImpl(self.adapter, tp)
+        s_repo = SettingsRepoImpl(self.adapter)
+        sched = ExamSchedulerImpl(self.adapter, self.repo, fd_repo, s_repo, tp)
+
+        fid = fd_repo.create_folder("ExamFolder")
+        did = fd_repo.create_deck("MovingDeck")
+        c_new, _ = self.repo.add("moving-new", "b1", "recognize", [did])
+        c_late, _ = self.repo.add("moving-late", "b2", "recognize", [did])
+        late_dt = tp.format_iso(self.now + timedelta(days=60))
+        self.adapter.execute(
+            "UPDATE cards SET reps = 1, state = 2, next_review = ? WHERE id = ?",
+            (late_dt, c_late),
+        )
+
+        exam_dt = self.now + timedelta(days=5)
+        sched.create_exam("FolderExam", tp.format_iso(exam_dt), [], [fid])
+
+        # Move deck into exam folder -> triggers sync for both new and late cards
+        fd_repo.update_deck(did, "MovingDeck", [fid])
+        late_row = self.adapter.execute(
+            "SELECT next_review FROM cards WHERE id = ?", (c_late,)
+        )[0]
+        self.assertLessEqual(tp.parse_iso(late_row["next_review"]), exam_dt)
+
+        # Future-scheduled new card must not inflate folder/deck new_count badge
+        future_new_str = tp.format_iso(self.now + timedelta(days=3))
+        self.adapter.execute(
+            "UPDATE cards SET next_review = ? WHERE id = ?", (future_new_str, c_new)
+        )
+        folders, _ = fd_repo.list_folders_with_decks()
+        due = sched.get_due_cards({"deck_id": did}, self.now, 0)
+        self.assertEqual(folders[0].decks[0].new_count, len(due.new_cards))
+
+        # Adding a late learned card directly to an exam deck pulls next_review before exam
+        c_added, _ = self.repo.add("late-added", "b3", "recognize", [])
+        self.adapter.execute(
+            "UPDATE cards SET reps = 2, state = 2, next_review = ? WHERE id = ?",
+            (late_dt, c_added),
+        )
+        self.repo.update(c_added, "late-added", "b3", "recognize", [did])
+        added_row = self.adapter.execute(
+            "SELECT next_review FROM cards WHERE id = ?", (c_added,)
+        )[0]
+        self.assertLessEqual(tp.parse_iso(added_row["next_review"]), exam_dt)
+
+    def test_parse_user_datetime_utc8_and_multiline_csv_and_legacy_state1_quota(self):
+        from schedulers.exam_scheduler import ExamSchedulerImpl
+        from repos.settings_repo import SettingsRepoImpl
+        from domain.study_service import StudyService
+        from schedulers.fsrc_scheduler import FsrcSchedulerImpl
+        from notifiers.null_notifier import NullNotifier
+        from domain.models import DailyNewLimitReached
+
+        tp = FixedTimeProvider(self.now)
+        fd_repo = FolderDeckRepoImpl(self.adapter, tp)
+        s_repo = SettingsRepoImpl(self.adapter)
+        sched = ExamSchedulerImpl(self.adapter, self.repo, fd_repo, s_repo, tp)
+
+        parsed = sched.parse_user_datetime("2026-06-20T14:00")
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed.isoformat(), "2026-06-20T06:00:00+00:00")
+
+        # Multiline quoted CSV: 5000 logical rows = 10000 physical lines, must succeed
+        did = fd_repo.create_deck("MultilineCSV")
+        csv_lines = [f'word_{i},"line1\nline2"' for i in range(5000)]
+        imported, merged = self.repo.import_csv(
+            "\n".join(csv_lines), [did], "recognize"
+        )
+        self.assertEqual(imported, 5000)
+        self.assertEqual(merged, 0)
+
+        # Legacy (state=1, reps=0) card reviewed counts toward daily_new_limit=1
+        s_repo.set("daily_new_limit", "1")
+        cid1, _ = self.repo.add("legacy-s1-1", "b1", "recognize", [did])
+        cid2, _ = self.repo.add("legacy-s1-2", "b2", "recognize", [did])
+        self.adapter.execute(
+            "UPDATE cards SET state = 1, reps = 0 WHERE id = ?", (cid1,)
+        )
+        study = StudyService(
+            self.adapter,
+            self.repo,
+            s_repo,
+            sched,
+            FsrcSchedulerImpl(),
+            tp,
+            NullNotifier(),
+        )
+        study.submit_card_review(cid1, 3, request_id="legacy-s1-req-1")
+        with self.assertRaises(DailyNewLimitReached):
+            study.submit_card_review(cid2, 3, request_id="legacy-s1-req-2")
+
 
 if __name__ == "__main__":
     unittest.main()

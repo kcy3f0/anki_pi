@@ -4,11 +4,17 @@ from __future__ import annotations
 import csv
 import io
 import logging
+import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from adapters.sql_helpers import EXAM_DECKS_SUBQUERY, chunked, fetch_card_decks
+from adapters.sql_helpers import (
+    EXAM_DECKS_SUBQUERY,
+    chunked,
+    count_learned_since,
+    fetch_card_decks,
+)
 from domain.models import (
     CardRow,
     DeckRow,
@@ -76,17 +82,7 @@ class ExamSchedulerImpl:
 
     def _get_learned_today_count(self, conn: Any, day_cutoff_utc: datetime) -> int:
         day_start_utc = day_cutoff_utc - timedelta(days=1)
-        row = conn.execute(
-            """
-            SELECT COUNT(DISTINCT card_id) AS cnt
-            FROM revlog
-            WHERE review_state = 0 AND review_time >= ?
-              AND id > CAST(COALESCE((SELECT value FROM settings
-                  WHERE key='learning_reset_revlog_id'), '0') AS INTEGER)
-            """,
-            (self.time.format_iso(day_start_utc),),
-        ).fetchone()
-        return row["cnt"] if row else 0
+        return count_learned_since(conn, self.time.format_iso(day_start_utc))
 
     @staticmethod
     def _rows_to_card_rows(
@@ -130,7 +126,7 @@ class ExamSchedulerImpl:
                 {select_prefix} {from_clause}
                 WHERE {scope_where}
                   AND (c.reps = 0 OR c.reps IS NULL)
-                  AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
+                  AND c.next_review <= ?
                 ORDER BY c.next_review ASC, c.id ASC
             """
             new_params = cte_params + scope_params + (now_str,)
@@ -276,6 +272,7 @@ class ExamSchedulerImpl:
         card_ids: list[int] | None = None,
         now: datetime | None = None,
         conn: Any = None,
+        enforce_card_limit: bool = True,
     ) -> list[SchedulePlan]:
         if now is None:
             now = self.time.now_utc()
@@ -293,7 +290,7 @@ class ExamSchedulerImpl:
                 return []
 
             if card_ids is not None and len(card_ids) > 0:
-                if len(card_ids) > 10000:
+                if enforce_card_limit and len(card_ids) > 10000:
                     raise ValueError("card_ids 數量過大（最多 10000）")
                 rows = []
                 for batch in chunked(card_ids):
@@ -548,7 +545,7 @@ class ExamSchedulerImpl:
                         ) AS is_exam
                     FROM cards c
                     WHERE EXISTS (SELECT 1 FROM card_decks cd WHERE cd.card_id = c.id)
-                      AND (c.next_review IS NULL OR c.next_review = '' OR c.next_review <= ?)
+                      AND c.next_review <= ?
                 )
                 SELECT
                     COALESCE(SUM(CASE WHEN is_exam AND {ready_new} THEN 1 ELSE 0 END), 0) AS exam_new_raw,
@@ -667,7 +664,13 @@ class ExamSchedulerImpl:
                             card_id_set.update(c["card_id"] for c in card_rows)
                         card_ids = sorted(card_id_set)
                         if card_ids:
-                            plans = self.distribute(u_id, card_ids, now, conn=conn)
+                            plans = self.distribute(
+                                u_id,
+                                card_ids,
+                                now,
+                                conn=conn,
+                                enforce_card_limit=False,
+                            )
                             all_plans.extend(plans)
                         for d in overlap:
                             remaining_decks.discard(d)
@@ -863,16 +866,25 @@ class ExamSchedulerImpl:
         return self.adapter.transaction(_tx)
 
     def parse_user_datetime(self, text: str) -> datetime | None:
-        """Interpret date-only user input as midnight in UTC+8."""
-        try:
-            if len(text.strip()) == 10:
-                local = datetime.strptime(text.strip(), "%Y-%m-%d").replace(
-                    tzinfo=timezone(timedelta(hours=8))
-                )
-                return local.astimezone(timezone.utc)
-        except (TypeError, ValueError):
+        """Interpret user input without explicit timezone as UTC+8."""
+        if not isinstance(text, str):
             return None
-        return self.time.parse_iso(text)
+        stripped = text.strip()
+        if not stripped:
+            return None
+        tz_utc8 = timezone(timedelta(hours=8))
+        try:
+            if len(stripped) == 10:
+                local = datetime.strptime(stripped, "%Y-%m-%d").replace(tzinfo=tz_utc8)
+                return local.astimezone(timezone.utc)
+        except ValueError:
+            return None
+        if not re.search(r"([+-]\d{2}:?\d{2}|Z)$", stripped):
+            parsed_naive = self.time.parse_iso(stripped)
+            if parsed_naive is None:
+                return None
+            return parsed_naive.replace(tzinfo=tz_utc8).astimezone(timezone.utc)
+        return self.time.parse_iso(stripped)
 
     def _parse_user_datetime(self, text: str) -> datetime | None:
         return self.parse_user_datetime(text)
@@ -891,8 +903,11 @@ class ExamSchedulerImpl:
             raise ValueError(f"CSV 內容過大（最大 {self.CSV_MAX_SIZE // 1024}KB）")
 
         stripped = csv_text.strip()
-        lines = stripped.split("\n")
-        if len(lines) > self.CSV_MAX_ROWS:
+        try:
+            parsed_rows = list(csv.reader(io.StringIO(stripped)))
+        except csv.Error as e:
+            raise ValueError(f"CSV 格式解析失敗：{str(e)}")
+        if len(parsed_rows) > self.CSV_MAX_ROWS:
             raise ValueError(f"CSV 行數過多（最多 {self.CSV_MAX_ROWS} 行）")
 
         imported_exam_ids: set[int] = set()
@@ -900,10 +915,6 @@ class ExamSchedulerImpl:
 
         def _tx(conn):
             cur = conn.cursor()
-            try:
-                reader = csv.reader(io.StringIO(stripped))
-            except csv.Error as e:
-                raise ValueError(f"CSV 格式解析失敗：{str(e)}")
 
             deck_map = {
                 r["name"]: r["id"]
@@ -917,7 +928,7 @@ class ExamSchedulerImpl:
             imported_count = 0
             now = self.time.now_utc()
 
-            for row_num, row in enumerate(reader, 1):
+            for row_num, row in enumerate(parsed_rows, 1):
                 if not row or len(row) < 4:
                     skipped_reasons.append(f"第 {row_num} 行欄位不足")
                     continue

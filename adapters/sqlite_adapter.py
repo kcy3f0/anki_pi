@@ -1,23 +1,33 @@
 # adapters/sqlite_adapter.py
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import contextlib
 import logging
 import os
+from pathlib import Path
 import sqlite3
 import threading
 import weakref
 from typing import Any, Callable
 
-from adapters.schema import SCHEMA_SQL
+from adapters.schema import SCHEMA_STATEMENTS
+from domain.time_provider import SystemTimeProvider
 
 logger = logging.getLogger(__name__)
+
+CURRENT_SCHEMA_VERSION = 1
+_MAX_PRE_MIGRATE_BACKUPS = 5
 
 _LEGACY_INDEX_DROPS = (
     "DROP INDEX IF EXISTS idx_card_decks_card_id",
     "DROP INDEX IF EXISTS idx_exam_decks_exam_id",
     "DROP INDEX IF EXISTS idx_exam_folders_exam_id",
     "DROP INDEX IF EXISTS idx_cards_state_reps",
+    "DROP INDEX IF EXISTS idx_exams_date",
+    "DROP INDEX IF EXISTS idx_exams_processed",
+    "DROP INDEX IF EXISTS idx_card_decks_deck_card",
+    "DROP INDEX IF EXISTS idx_exams_date_processed",
 )
 _UNIQUE_NAME_TARGETS = (
     (
@@ -110,9 +120,34 @@ class SqliteAdapter:
         self._local.path = None
         self._local.generation = None
 
-    def _init_schema(self) -> None:
-        conn = self._get_conn()
-        conn.executescript(SCHEMA_SQL)
+    def _is_memory_db(self) -> bool:
+        return self._path == ":memory:" or self._path.startswith("file::memory:")
+
+    def _backup_before_migration(self, current_version: int) -> None:
+        if self._is_memory_db() or not os.path.isfile(self._path):
+            return
+        from scripts.sqlite_backup import backup_database
+
+        db_path = Path(self._path).resolve()
+        backups_dir = db_path.parent / "backups"
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        backup_path = (
+            backups_dir
+            / f"flashcards_pre_migrate_v{current_version}_to_v{CURRENT_SCHEMA_VERSION}_{ts}_{os.getpid()}.db"
+        )
+        backup_database(db_path, backup_path)
+        existing_backups = sorted(
+            backups_dir.glob("flashcards_pre_migrate_*.db"),
+            key=lambda p: (p.stat().st_mtime, p.name),
+            reverse=True,
+        )
+        for old_backup in existing_backups[_MAX_PRE_MIGRATE_BACKUPS:]:
+            with contextlib.suppress(OSError):
+                old_backup.unlink()
+
+    def _migrate_v0_to_v1(self, conn: sqlite3.Connection) -> None:
+        for stmt in SCHEMA_STATEMENTS:
+            conn.execute(stmt)
         for drop_sql in _LEGACY_INDEX_DROPS:
             conn.execute(drop_sql)
         for table, idx_name, dup_sql, create_idx_sql in _UNIQUE_NAME_TARGETS:
@@ -125,14 +160,67 @@ class SqliteAdapter:
                 )
             else:
                 conn.execute(create_idx_sql)
-        conn.commit()
+
+        time_provider = SystemTimeProvider()
+        rows = conn.execute(
+            "SELECT id, next_review FROM cards "
+            "WHERE next_review IS NOT NULL AND next_review != '' "
+            "AND next_review NOT LIKE '%+00:00'"
+        ).fetchall()
+        updates: list[tuple[str, int]] = []
+        for r in rows:
+            normalized = time_provider.format_iso(r["next_review"])
+            if normalized and normalized != r["next_review"]:
+                updates.append((normalized, int(r["id"])))
+        if updates:
+            conn.executemany("UPDATE cards SET next_review = ? WHERE id = ?", updates)
+        conn.execute(
+            "UPDATE cards SET state = 0 WHERE state = 1 AND (reps IS NULL OR reps = 0)"
+        )
+
+    def _init_schema(self) -> None:
+        conn = self._get_conn()
+        row = conn.execute("PRAGMA user_version").fetchone()
+        current_version = int(row[0]) if row else 0
+        if current_version >= CURRENT_SCHEMA_VERSION:
+            return
+
+        has_tables = (
+            conn.execute(
+                "SELECT 1 FROM sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%' LIMIT 1"
+            ).fetchone()
+            is not None
+        )
+        if conn.in_transaction:
+            conn.commit()
+        if has_tables:
+            self._backup_before_migration(current_version)
+
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("PRAGMA user_version").fetchone()
+            current_version = int(row[0]) if row else 0
+            if current_version >= CURRENT_SCHEMA_VERSION:
+                if conn.in_transaction:
+                    conn.commit()
+                return
+            if current_version < 1:
+                self._migrate_v0_to_v1(conn)
+            conn.execute(f"PRAGMA user_version = {CURRENT_SCHEMA_VERSION}")
+            if conn.in_transaction:
+                conn.commit()
+        except BaseException:
+            if conn.in_transaction:
+                conn.rollback()
+            raise
 
     def execute(self, sql: str, params: tuple = ()) -> list[dict[str, Any]]:
         conn = self._get_conn()
         sql_head = sql.lstrip().split(None, 1)[0].upper() if sql.strip() else ""
         if sql_head in ("INSERT", "UPDATE", "DELETE", "REPLACE"):
             if conn.in_transaction:
-                conn.rollback()
+                raise RuntimeError("Nested transaction is not supported")
             conn.execute("BEGIN IMMEDIATE")
             try:
                 cursor = conn.execute(sql, params)
@@ -160,7 +248,7 @@ class SqliteAdapter:
             return
         conn = self._get_conn()
         if conn.in_transaction:
-            conn.rollback()
+            raise RuntimeError("Nested transaction is not supported")
         conn.execute("BEGIN IMMEDIATE")
         try:
             conn.executemany(sql, params_list)
@@ -177,7 +265,7 @@ class SqliteAdapter:
         """在同一連線執行多條 SQL，自動 commit/rollback；寫入交易預設使用 BEGIN IMMEDIATE。"""
         conn = self._get_conn()
         if conn.in_transaction:
-            conn.rollback()
+            raise RuntimeError("Nested transaction is not supported")
         conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
         try:
             result = fn(conn)

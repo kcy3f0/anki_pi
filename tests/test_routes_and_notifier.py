@@ -548,5 +548,65 @@ class DiscordNotifierTests(unittest.TestCase):
         self.assertIsNone(notifier._format_event(object()))  # type: ignore[arg-type]
 
 
+class PhaseBSecurityAndFormTests(unittest.TestCase):
+    def setUp(self) -> None:
+        app.config.update(TESTING=True, WTF_CSRF_ENABLED=False)
+        self.client = app.test_client()
+
+    def test_health_csrf_token_and_security_headers(self) -> None:
+        with patch("schedulers.exam_scheduler.ExamSchedulerImpl.process_expired") as pe:
+            health = self.client.get("/health")
+        self.assertEqual(health.status_code, 200)
+        self.assertEqual(health.get_json(), {"status": "ok"})
+        pe.assert_not_called()
+
+        csrf_resp = self.client.get("/study/api/csrf-token")
+        self.assertEqual(csrf_resp.status_code, 200)
+        self.assertIn("csrf_token", csrf_resp.get_json())
+        self.assertEqual(app.config["WTF_CSRF_TIME_LIMIT"], 28800)
+
+        index_resp = self.client.get("/")
+        self.assertEqual(index_resp.status_code, 200)
+        self.assertEqual(index_resp.headers.get("Cache-Control"), "no-cache, private")
+        csp = index_resp.headers.get("Content-Security-Policy", "")
+        self.assertIn("default-src 'self'", csp)
+        self.assertIn("script-src 'self'", csp)
+
+    def test_is_safe_url_rejects_backslash_control_chars_and_userinfo(self) -> None:
+        with app.test_request_context("/", base_url="http://localhost:10000/"):
+            self.assertTrue(is_safe_url("/cards?page=2"))
+            self.assertFalse(is_safe_url("/\\evil.example"))
+            self.assertFalse(is_safe_url("\\\\evil.example\\phish"))
+            self.assertFalse(is_safe_url("\t/cards"))
+            self.assertFalse(is_safe_url("http://user@localhost:10000/cards"))
+
+    def test_duplicate_folder_deck_and_settings_validation_preserve_errors(
+        self,
+    ) -> None:
+        db.create_folder("DupFolder")
+        dup_f = self.client.post("/folders/add", data={"name": "DupFolder"})
+        self.assertEqual(dup_f.status_code, 200)
+        self.assertIn("add-folder-modal", dup_f.get_data(as_text=True))
+        self.assertIn("已存在", dup_f.get_data(as_text=True))
+
+        db.create_deck("DupDeck")
+        dup_d = self.client.post("/decks/add", data={"name": "DupDeck"})
+        self.assertEqual(dup_d.status_code, 200)
+        self.assertIn("add-deck-modal", dup_d.get_data(as_text=True))
+        self.assertIn("已存在", dup_d.get_data(as_text=True))
+
+        bad_w = self.client.post(
+            "/settings/update-weights", data={"fsrs_weights": "1.0,2.0"}
+        )
+        self.assertEqual(bad_w.status_code, 200)
+        self.assertIn("1.0,2.0", bad_w.get_data(as_text=True))
+
+        bad_lim = self.client.post(
+            "/settings/daily-new-limit", data={"daily_new_limit": "99999"}
+        )
+        self.assertEqual(bad_lim.status_code, 200)
+        self.assertIn("99999", bad_lim.get_data(as_text=True))
+
+
 if __name__ == "__main__":
     unittest.main()

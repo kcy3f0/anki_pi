@@ -470,3 +470,121 @@ test('clock skew keeps waiting state and polling alive when nextDueAt is in the 
     assert.equal(p.element('study-error-banner').classList.contains('hidden'), false);
     assert.match(p.element('study-error-text').textContent, /Pi unreachable/);
 });
+
+test('409 sticky warning and failed review retry banner survive background fetchCards(true)', async () => {
+    const p1 = page();
+    p1.run(`
+        activeQueue = [
+            {id: 1, reps: 0, front: 'new1', back: '新卡1', card_type: 'recognize'},
+            {id: 2, reps: 2, front: 'due1', back: '複習1', card_type: 'recognize'},
+        ];
+        showNextCard();
+        showAnswer();
+        submitReview(3);
+    `);
+    p1.respond(p1.requests[0], {error: '已達今日新卡上限'}, false, 409);
+    await flush();
+    assert.equal(p1.requests.length, 2);
+    assert.match(p1.requests[1].url, /\/study\/api\/cards/);
+    p1.respond(p1.requests[1], {
+        due_cards: [{id: 2, reps: 2, front: 'due1', back: '複習1', card_type: 'recognize'}],
+        new_cards: [],
+        next_due_at: null,
+    });
+    await flush();
+    assert.equal(p1.element('study-error-banner').classList.contains('hidden'), false);
+    assert.match(p1.element('study-error-text').textContent, /已達今日新卡上限/);
+
+    const p2 = page();
+    p2.run(`
+        activeQueue = [{id: 10, reps: 1, front: 'retry1', back: '重試', card_type: 'recognize'}];
+        showNextCard();
+        showAnswer();
+        pendingFetch = true;
+        submitReview(3);
+    `);
+    p2.respond(p2.requests[0], {error: '伺服器暫時忙碌'}, false, 500);
+    await flush();
+    assert.equal(p2.requests.length, 2);
+    p2.respond(p2.requests[1], {
+        due_cards: [{id: 10, reps: 1, front: 'retry1', back: '重試', card_type: 'recognize'}],
+        new_cards: [],
+        next_due_at: null,
+    });
+    await flush();
+    assert.equal(p2.element('study-error-banner').classList.contains('hidden'), false);
+    assert.equal(p2.element('study-error-retry').classList.contains('hidden'), false);
+    assert.equal(typeof p2.run('lastRetryAction'), 'function');
+});
+
+test('submitReview 404 removes deleted card and advances without futile retry', async () => {
+    const p = page();
+    p.run(`
+        activeQueue = [
+            {id: 101, reps: 1, front: 'deleted', back: '已刪除', card_type: 'recognize'},
+            {id: 102, reps: 1, front: 'next', back: '下一張', card_type: 'recognize'},
+        ];
+        showNextCard();
+        showAnswer();
+        submitReview(3);
+    `);
+    p.respond(p.requests[0], {error: 'Card not found'}, false, 404);
+    await flush();
+
+    assert.equal(p.run('currentCard.id'), 102);
+    assert.equal(p.run('pendingReview'), null);
+    assert.equal(p.element('study-error-banner').classList.contains('hidden'), false);
+    assert.equal(p.element('study-error-retry').classList.contains('hidden'), true);
+    assert.equal(p.requests.length, 2);
+});
+
+test('mergeCardsIntoActiveQueue removes cards reviewed elsewhere and updates edited cards', () => {
+    const p = page();
+    p.element('complete-screen').classList.add('hidden');
+    p.run(`
+        activeQueue = [
+            {id: 2, reps: 1, front: 'old-front', back: 'old-back', card_type: 'recognize'},
+            {id: 3, reps: 1, front: 'reviewed-elsewhere', back: '他裝置已複習', card_type: 'recognize'},
+        ];
+        currentCard = {id: 1, reps: 1, front: 'active', back: '作答中', card_type: 'recognize'};
+        mergeCardsIntoActiveQueue(
+            [{id: 2, reps: 2, front: 'new-front', back: 'new-back', card_type: 'spell'}],
+            [],
+            true
+        );
+    `);
+    assert.equal(p.run('activeQueue.length'), 1);
+    assert.equal(p.run('activeQueue[0].id'), 2);
+    assert.equal(p.run('activeQueue[0].front'), 'new-front');
+    assert.equal(p.run('activeQueue[0].back'), 'new-back');
+    assert.equal(p.run('activeQueue[0].card_type'), 'spell');
+    assert.equal(p.run('currentCard.id'), 1);
+});
+
+test('submitReview refreshes expired CSRF token on 400 CSRF error and retries once', async () => {
+    const p = page();
+    p.run(`
+        activeQueue = [{id: 55, reps: 1, front: 'token', back: '權杖', card_type: 'recognize'}];
+        showNextCard();
+        showAnswer();
+        submitReview(3);
+    `);
+    const firstReqId = JSON.parse(p.requests[0].options.body).request_id;
+    p.respond(p.requests[0], {error: 'CSRF token expired'}, false, 400);
+    await flush();
+
+    assert.equal(p.requests.length, 2);
+    assert.equal(p.requests[1].url, '/study/api/csrf-token');
+    p.respond(p.requests[1], {csrf_token: 'fresh-csrf-token'}, true, 200);
+    await flush();
+
+    assert.equal(p.requests.length, 3);
+    assert.equal(p.requests[2].url, '/study/api/review');
+    assert.equal(p.requests[2].options.headers['X-CSRFToken'], 'fresh-csrf-token');
+    assert.equal(JSON.parse(p.requests[2].options.body).request_id, firstReqId);
+    p.respond(p.requests[2], {ok: true, next_review: null}, true, 200);
+    await flush();
+
+    assert.equal(p.run('pendingReview'), null);
+    assert.equal(p.run('csrfToken'), 'fresh-csrf-token');
+});

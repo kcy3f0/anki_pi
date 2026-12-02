@@ -970,14 +970,29 @@ a.badge:hover {
         font-size: 0.86rem;
     }
 
+    .form-control {
+        font-size: 1rem;
+    }
+
+    .theme-btn {
+        width: 44px;
+        height: 44px;
+    }
+
+    .close-btn,
+    .flash-close {
+        min-width: 44px;
+        min-height: 44px;
+    }
+
     .btn-icon {
         min-width: 44px;
         min-height: 44px;
     }
 
     .btn-xs {
-        min-height: 38px;
-        padding: 6px 11px;
+        min-height: 44px;
+        padding: 8px 12px;
     }
 
     .btn-xs.btn-icon {
@@ -993,7 +1008,7 @@ a.badge:hover {
 
 @media (max-width: 576px) {
     .modal-content {
-        max-height: 85vh;
+        max-height: 85dvh;
     }
 
     .modal-body {

@@ -36,10 +36,10 @@
     /* Hairline Rules */
     --rule-hairline: #D8DFD9;
 
-    /* Typography */
-    --font-serif: 'Newsreader', 'Noto Serif TC', Georgia, 'PMingLiU', serif;
-    --font-sans: 'Plus Jakarta Sans', 'Noto Sans TC', system-ui, -apple-system, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+    /* Typography (System Font Stacks for Offline Pi & Strict CSP) */
+    --font-serif: 'Noto Serif TC', 'Source Han Serif TC', 'PMingLiU', 'Songti TC', Georgia, 'Times New Roman', serif;
+    --font-sans: 'Noto Sans TC', 'PingFang TC', 'Microsoft JhengHei', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New', monospace;
 
     /* Geometry & Layout */
     --radius-xs: 4px;
@@ -73,13 +73,13 @@ html.dark-mode {
     --ink-secondary: #95A39B;
     --ink-inverse: #0E1411;
 
-    --brand-accent: #3CA37A;
-    --brand-accent-hover: #4BB88D;
-    --brand-accent-tint: rgba(60, 163, 122, 0.14);
+    --brand-accent: #44B287;
+    --brand-accent-hover: #53C296;
+    --brand-accent-tint: rgba(68, 178, 135, 0.14);
 
-    --mark-cinnabar: #E06C5A;
-    --mark-cinnabar-hover: #EC8474;
-    --mark-cinnabar-tint: rgba(224, 108, 90, 0.15);
+    --mark-cinnabar: #EA7E6D;
+    --mark-cinnabar-hover: #F39687;
+    --mark-cinnabar-tint: rgba(234, 126, 109, 0.15);
 
     --mark-ochre: #EAB308;
     --mark-ochre-hover: #FACC15;
@@ -89,7 +89,7 @@ html.dark-mode {
     --mark-cerulean-hover: #93C5FD;
     --mark-cerulean-tint: rgba(96, 165, 250, 0.15);
 
-    --rule-hairline: #27312C;
+    --rule-hairline: #596B62;
 
     --shadow-sheet: 0 1px 2px rgba(0, 0, 0, 0.24);
     --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.45);

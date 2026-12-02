@@ -6,20 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>{% block title %}Anki Pi{% endblock %} - Spaced Repetition Web App</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" media="print" onload="this.media='all'">
-    <noscript>
-        <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400..700;1,6..72,400..600&family=Noto+Sans+TC:wght@400;500;600;700&family=Noto+Serif+TC:wght@500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap">
-    </noscript>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/tokens.css') }}?v={{ asset_version | default('1') }}">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/base.css') }}?v={{ asset_version | default('1') }}">
     {% block styles %}{% endblock %}
-    <script>
-        if (localStorage.getItem('dark-mode') === 'true') {
-            document.documentElement.classList.add('dark-mode');
-        }
-    </script>
+    <script src="{{ url_for('static', filename='js/theme-init.js') }}?v={{ asset_version | default('1') }}"></script>
 </head>
 <body class="{% block body_class %}{% endblock %}">
     <header class="app-header">

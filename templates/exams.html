@@ -125,8 +125,8 @@
                         {% for error in form.date.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
-                        <label>關聯牌組（可多選）</label>
-                        <div class="checkbox-list">
+                        <span class="form-group-label" id="exam-decks-label">關聯牌組（可多選）</span>
+                        <div class="checkbox-list" role="group" aria-labelledby="exam-decks-label">
                             {% for value, label in form.decks.choices %}
                                 <label class="checkbox-label">
                                     <input type="checkbox" name="decks" value="{{ value }}" {% if value in (form.decks.data or []) %}checked{% endif %}> {{ label }}
@@ -138,8 +138,8 @@
                         {% for error in form.decks.errors %}<p class="form-field-error" role="alert">{{ error }}</p>{% endfor %}
                     </div>
                     <div class="form-group">
-                        <label>關聯資料夾（可多選）</label>
-                        <div class="checkbox-list">
+                        <span class="form-group-label" id="exam-folders-label">關聯資料夾（可多選）</span>
+                        <div class="checkbox-list" role="group" aria-labelledby="exam-folders-label">
                             {% for value, label in form.folders.choices %}
                                 <label class="checkbox-label">
                                     <input type="checkbox" name="folders" value="{{ value }}" {% if value in (form.folders.data or []) %}checked{% endif %}> {{ label }}
